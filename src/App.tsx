@@ -19,18 +19,24 @@ import {
 import {
   addCashflowInDb,
   addTradeInDb,
+  attachTradeScreenshotInDb,
   batchAddTradesInDb,
   clearJournalDataInDb,
   deleteCashflowInDb,
   deleteTradeInDb,
   ensureJournalSettings,
+  getTradeScreenshotFromDb,
+  removeTradeScreenshotInDb,
   replaceWithDemoDataInDb,
   subscribeCashflows,
   subscribeJournalSettings,
   subscribeTrades,
+  updateDisplayCurrencyInDb,
   updateInitialCapitalInDb,
   updateJournalNameInDb,
   updateThemeInDb,
+  updateUsdToIdrRateInDb,
+  type ScreenshotPayload,
 } from './services/firestoreJournal';
 import { AddTradeModal } from './components/AddTradeModal';
 import { CapitalModal } from './components/CapitalModal';
@@ -39,9 +45,12 @@ import { DateRangeBar } from './components/DateRangeBar';
 import { EquityCurveChart } from './components/EquityCurveChart';
 import { JournalLogTable } from './components/JournalLogTable';
 import { MethodAnalyticsSection } from './components/MethodAnalyticsSection';
+import { ScreenshotLightboxModal } from './components/ScreenshotLightboxModal';
 import type {
   CashflowEntry,
+  ComputedTradeRow,
   DateRangeFilter,
+  DisplayCurrency,
   JournalState,
   ThemeMode,
   TradeDirection,
@@ -51,11 +60,15 @@ import type {
 } from './types/journal';
 import {
   BLUEPRINT_LIMITS,
+  CENTS_PER_USD,
   computeDashboardSummary,
   DEFAULT_INITIAL_CAPITAL_IDR,
   DEFAULT_JOURNAL_NAME,
+  DEFAULT_USD_TO_IDR_RATE,
   formatIdr,
+  formatMoney,
   formatShortDateLabel,
+  getCurrencyShortLabel,
   getLocalDateKey,
   normalizeTradePnl,
 } from './utils/tradingEngine';
@@ -82,6 +95,8 @@ function sanitizeOutcome(val: string, pnl: number): TradeOutcome {
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>('light');
+  const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>('IDR');
+  const [usdToIdrRate, setUsdToIdrRate] = useState<number>(DEFAULT_USD_TO_IDR_RATE);
   const [journalState, setJournalState] = useState<JournalState>({
     journalName: DEFAULT_JOURNAL_NAME,
     initialCapitalIdr: DEFAULT_INITIAL_CAPITAL_IDR,
@@ -105,6 +120,12 @@ export default function App() {
   const [isImportingAi, setIsImportingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [isMutatingDb, setIsMutatingDb] = useState(false);
+
+  // Screenshot lightbox & cache state
+  const [activeScreenshotTradeId, setActiveScreenshotTradeId] = useState<string | null>(null);
+  const [screenshotCache, setScreenshotCache] = useState<Record<string, string>>({});
+  const [isLoadingScreenshot, setIsLoadingScreenshot] = useState(false);
+  const [screenshotLoadError, setScreenshotLoadError] = useState<string | null>(null);
 
   // Apply .dark class to <html> root whenever theme changes
   useEffect(() => {
@@ -148,6 +169,8 @@ export default function App() {
               initialCapitalIdr: settings.initialCapitalIdr,
             }));
             setTheme(settings.theme);
+            setDisplayCurrency(settings.displayCurrency);
+            setUsdToIdrRate(settings.usdToIdrRate);
             settingsLoaded = true;
             markReadyIfAllLoaded();
           },
@@ -255,9 +278,30 @@ export default function App() {
     setDraftJournalName('');
   };
 
-  const handleAddManualTrade = async (tradeData: Omit<TradeEntry, 'id' | 'createdAt'>) => {
+  const handleChangeDisplayCurrency = async (nextCurrency: DisplayCurrency) => {
+    setDisplayCurrency(nextCurrency);
     try {
-      await addTradeInDb(tradeData);
+      await updateDisplayCurrencyInDb(nextCurrency);
+    } catch (err) {
+      setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  const handleUpdateUsdToIdrRate = async (nextRate: number) => {
+    setUsdToIdrRate(nextRate);
+    try {
+      await updateUsdToIdrRateInDb(nextRate);
+    } catch (err) {
+      setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  const handleAddManualTrade = async (
+    tradeData: Omit<TradeEntry, 'id' | 'createdAt'>,
+    screenshot?: ScreenshotPayload
+  ) => {
+    try {
+      await addTradeInDb(tradeData, screenshot);
     } catch (err) {
       setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -267,6 +311,7 @@ export default function App() {
     rawText: string;
     imageBase64?: string;
     imageMimeType?: string;
+    screenshot?: ScreenshotPayload;
   }): Promise<boolean> => {
     setIsImportingAi(true);
     setAiError(null);
@@ -280,6 +325,7 @@ export default function App() {
           imageBase64: payload.imageBase64,
           imageMimeType: payload.imageMimeType,
           referenceDate: getLocalDateKey(),
+          usdToIdrRate,
         }),
       });
 
@@ -323,7 +369,7 @@ export default function App() {
         }
       );
 
-      await batchAddTradesInDb(newTrades);
+      await batchAddTradesInDb(newTrades, payload.screenshot);
       return true;
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'Gagal menghubungi server.');
@@ -333,9 +379,52 @@ export default function App() {
     }
   };
 
-  const handleDeleteTrade = async (id: string) => {
+  const handleOpenScreenshot = async (row: ComputedTradeRow) => {
+    setActiveScreenshotTradeId(row.id);
+    setScreenshotLoadError(null);
+    if (screenshotCache[row.id]) return;
+
+    setIsLoadingScreenshot(true);
     try {
-      await deleteTradeInDb(id);
+      const fullUrl = await getTradeScreenshotFromDb(row.id);
+      if (fullUrl) {
+        setScreenshotCache((prev) => ({ ...prev, [row.id]: fullUrl }));
+      }
+    } catch (err) {
+      setScreenshotLoadError(
+        err instanceof Error ? err.message : 'Gagal memuat screenshot resolusi penuh.'
+      );
+    } finally {
+      setIsLoadingScreenshot(false);
+    }
+  };
+
+  const handleAttachOrReplaceScreenshot = async (
+    tradeId: string,
+    screenshot: ScreenshotPayload
+  ) => {
+    await attachTradeScreenshotInDb(tradeId, screenshot);
+    setScreenshotCache((prev) => ({ ...prev, [tradeId]: screenshot.fullDataUrl }));
+  };
+
+  const handleRemoveScreenshot = async (tradeId: string) => {
+    await removeTradeScreenshotInDb(tradeId);
+    setScreenshotCache((prev) => {
+      const next = { ...prev };
+      delete next[tradeId];
+      return next;
+    });
+  };
+
+  const handleDeleteTrade = async (id: string, hasScreenshot = false) => {
+    try {
+      await deleteTradeInDb(id, hasScreenshot);
+      setScreenshotCache((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     } catch (err) {
       setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -498,9 +587,14 @@ export default function App() {
         {/* Account Summary, Theme & Data Utilities */}
         <div className="space-y-4">
           <div className="p-4 bg-[#111827] dark:bg-slate-900/90 border border-transparent dark:border-slate-800/80 rounded-xl space-y-2.5">
-            <div className="text-[11px] font-medium text-slate-400">Ringkasan Akun</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[11px] font-medium text-slate-400">Ringkasan Akun</div>
+              <span className="text-[10px] font-mono text-teal-400">
+                {getCurrencyShortLabel(displayCurrency)}
+              </span>
+            </div>
             <div className="text-lg font-bold font-mono tabular-nums text-white">
-              {formatIdr(overallSummary.currentBalanceIdr)}
+              {formatMoney(overallSummary.currentBalanceIdr, displayCurrency, usdToIdrRate)}
             </div>
             <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800">
               <span className="text-slate-400">Profit/Loss</span>
@@ -513,8 +607,24 @@ export default function App() {
                     : 'text-slate-300'
                 }`}
               >
-                {formatIdr(overallSummary.pureTradingPnLIdr, true)}
+                {formatMoney(overallSummary.pureTradingPnLIdr, displayCurrency, usdToIdrRate, true)}
               </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-950/60 rounded-lg" role="group" aria-label="Pilih mata uang">
+              {(['IDR', 'USD', 'CENT'] as DisplayCurrency[]).map((cur) => (
+                <button
+                  key={cur}
+                  type="button"
+                  onClick={() => void handleChangeDisplayCurrency(cur)}
+                  className={`py-1 text-[10px] font-semibold rounded transition-colors ${
+                    displayCurrency === cur
+                      ? 'bg-teal-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {getCurrencyShortLabel(cur)}
+                </button>
+              ))}
             </div>
             <button
               type="button"
@@ -522,7 +632,7 @@ export default function App() {
               className="w-full mt-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
             >
               <Wallet className="w-3.5 h-3.5 text-teal-400" aria-hidden="true" />
-              Atur Modal Akun
+              Modal &amp; Kurs USD
             </button>
           </div>
 
@@ -763,11 +873,61 @@ export default function App() {
             </div>
           ) : (
             <>
-              {/* Date Range Filter Bar at Top of Dashboard */}
-              <DateRangeBar dateRange={dateRange} onChange={setDateRange} />
+              {/* Date Range Filter & Currency Switcher Strip */}
+              <div className="space-y-3">
+                <DateRangeBar dateRange={dateRange} onChange={setDateRange} />
+                <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 transition-colors">
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      Mata Uang:
+                    </span>
+                    <div
+                      className="inline-flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg"
+                      role="group"
+                      aria-label="Ubah mata uang tampilan"
+                    >
+                      {(
+                        [
+                          { id: 'IDR', label: 'IDR (Rp)' },
+                          { id: 'USD', label: 'USD ($)' },
+                          { id: 'CENT', label: 'Cent (USC)' },
+                        ] as Array<{ id: DisplayCurrency; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => void handleChangeDisplayCurrency(opt.id)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                            displayCurrency === opt.id
+                              ? 'bg-white dark:bg-slate-950 text-teal-700 dark:text-teal-400 shadow-sm font-semibold'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsCapitalOpen(true)}
+                    className="inline-flex items-center gap-2 px-3 py-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 rounded-lg transition-colors"
+                    title="Ubah kurs kustom 1 USD ke Rupiah"
+                  >
+                    <span>1 USD = {formatIdr(usdToIdrRate)}</span>
+                    <span className="text-slate-400" aria-hidden="true">·</span>
+                    <span>{CENTS_PER_USD} Cent = $1</span>
+                    <Pencil className="w-3 h-3 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
 
               {/* Circuit Breaker (Rem Darurat 3x Loss Sehari) Monitoring */}
-              <CircuitBreakerBanner status={summary.circuitBreaker} />
+              <CircuitBreakerBanner
+                status={summary.circuitBreaker}
+                displayCurrency={displayCurrency}
+                usdToIdrRate={usdToIdrRate}
+              />
 
               {/* 4-Column KPI Summary Strip */}
               <section
@@ -779,12 +939,12 @@ export default function App() {
                     {summary.isPeriodFiltered ? 'Saldo Akhir Periode' : 'Saldo Akun Saat Ini'}
                   </div>
                   <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
-                    {formatIdr(summary.currentBalanceIdr)}
+                    {formatMoney(summary.currentBalanceIdr, displayCurrency, usdToIdrRate)}
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
                     {summary.isPeriodFiltered
-                      ? `Saldo awal periode ${formatIdr(summary.initialCapitalIdr)}`
-                      : `Modal disetor ${formatIdr(summary.totalDepositedIdr)}`}
+                      ? `Saldo awal periode ${formatMoney(summary.initialCapitalIdr, displayCurrency, usdToIdrRate)}`
+                      : `Modal disetor ${formatMoney(summary.totalDepositedIdr, displayCurrency, usdToIdrRate)}`}
                   </div>
                 </div>
 
@@ -801,7 +961,7 @@ export default function App() {
                         : 'text-slate-900 dark:text-slate-100'
                     }`}
                   >
-                    {formatIdr(summary.pureTradingPnLIdr, true)}
+                    {formatMoney(summary.pureTradingPnLIdr, displayCurrency, usdToIdrRate, true)}
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
                     Return{' '}
@@ -828,7 +988,8 @@ export default function App() {
                     {summary.profitFactor === null ? '∞' : summary.profitFactor.toFixed(2)}
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
-                    Avg Win {formatIdr(summary.avgWinIdr)} · Avg Loss {formatIdr(summary.avgLossIdr)}
+                    Avg Win {formatMoney(summary.avgWinIdr, displayCurrency, usdToIdrRate)} · Avg Loss{' '}
+                    {formatMoney(summary.avgLossIdr, displayCurrency, usdToIdrRate)}
                   </div>
                 </div>
               </section>
@@ -841,6 +1002,8 @@ export default function App() {
                       <EquityCurveChart
                         equityCurve={summary.equityCurve}
                         initialCapitalIdr={summary.initialCapitalIdr}
+                        displayCurrency={displayCurrency}
+                        usdToIdrRate={usdToIdrRate}
                         isPeriodFiltered={summary.isPeriodFiltered}
                       />
                     </div>
@@ -887,7 +1050,7 @@ export default function App() {
                                       : 'text-slate-600 dark:text-slate-400'
                                   }`}
                                 >
-                                  {formatIdr(ps.netPnLIdr, true)}
+                                  {formatMoney(ps.netPnLIdr, displayCurrency, usdToIdrRate, true)}
                                 </div>
                               </li>
                             ))}
@@ -902,7 +1065,7 @@ export default function App() {
                             <span className="text-slate-500 dark:text-slate-400">Trade Terbaik</span>
                             <span className="font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
                               #{summary.bestTrade.no} {summary.bestTrade.pair} (
-                              {formatIdr(summary.bestTrade.pnlIdr, true)})
+                              {formatMoney(summary.bestTrade.pnlIdr, displayCurrency, usdToIdrRate, true)})
                             </span>
                           </div>
                           {summary.worstTrade && (
@@ -910,7 +1073,7 @@ export default function App() {
                               <span className="text-slate-500 dark:text-slate-400">Trade Terburuk</span>
                               <span className="font-mono tabular-nums font-semibold text-rose-700 dark:text-rose-400">
                                 #{summary.worstTrade.no} {summary.worstTrade.pair} (
-                                {formatIdr(summary.worstTrade.pnlIdr)})
+                                {formatMoney(summary.worstTrade.pnlIdr, displayCurrency, usdToIdrRate)})
                               </span>
                             </div>
                           )}
@@ -925,6 +1088,8 @@ export default function App() {
                     bestMethod={summary.bestMethod}
                     worstMethod={summary.worstMethod}
                     selectedMethodFilter={methodFilter}
+                    displayCurrency={displayCurrency}
+                    usdToIdrRate={usdToIdrRate}
                     onSelectMethodFilter={setMethodFilter}
                   />
 
@@ -933,9 +1098,13 @@ export default function App() {
                     rows={summary.computedRows}
                     availableMethods={summary.availableMethods}
                     methodFilter={methodFilter}
+                    displayCurrency={displayCurrency}
+                    usdToIdrRate={usdToIdrRate}
                     onMethodFilterChange={setMethodFilter}
                     onDeleteTrade={handleDeleteTrade}
                     onOpenAddModal={() => setIsAddTradeOpen(true)}
+                    onOpenScreenshot={handleOpenScreenshot}
+                    onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
                   />
                 </>
               )}
@@ -947,15 +1116,21 @@ export default function App() {
                     bestMethod={summary.bestMethod}
                     worstMethod={summary.worstMethod}
                     selectedMethodFilter={methodFilter}
+                    displayCurrency={displayCurrency}
+                    usdToIdrRate={usdToIdrRate}
                     onSelectMethodFilter={setMethodFilter}
                   />
                   <JournalLogTable
                     rows={summary.computedRows}
                     availableMethods={summary.availableMethods}
                     methodFilter={methodFilter}
+                    displayCurrency={displayCurrency}
+                    usdToIdrRate={usdToIdrRate}
                     onMethodFilterChange={setMethodFilter}
                     onDeleteTrade={handleDeleteTrade}
                     onOpenAddModal={() => setIsAddTradeOpen(true)}
+                    onOpenScreenshot={handleOpenScreenshot}
+                    onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
                   />
                 </>
               )}
@@ -965,9 +1140,13 @@ export default function App() {
                   rows={summary.computedRows}
                   availableMethods={summary.availableMethods}
                   methodFilter={methodFilter}
+                  displayCurrency={displayCurrency}
+                  usdToIdrRate={usdToIdrRate}
                   onMethodFilterChange={setMethodFilter}
                   onDeleteTrade={handleDeleteTrade}
                   onOpenAddModal={() => setIsAddTradeOpen(true)}
+                  onOpenScreenshot={handleOpenScreenshot}
+                  onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
                 />
               )}
             </>
@@ -978,6 +1157,8 @@ export default function App() {
       <AddTradeModal
         isOpen={isAddTradeOpen}
         onClose={() => setIsAddTradeOpen(false)}
+        displayCurrency={displayCurrency}
+        usdToIdrRate={usdToIdrRate}
         onSubmitManualTrade={handleAddManualTrade}
         onSubmitAiImport={handleAiImport}
         isImportingAi={isImportingAi}
@@ -989,10 +1170,32 @@ export default function App() {
         isOpen={isCapitalOpen}
         onClose={() => setIsCapitalOpen(false)}
         initialCapitalIdr={journalState.initialCapitalIdr}
+        displayCurrency={displayCurrency}
+        usdToIdrRate={usdToIdrRate}
         onUpdateInitialCapital={handleUpdateInitialCapital}
+        onUpdateDisplayCurrency={handleChangeDisplayCurrency}
+        onUpdateUsdToIdrRate={handleUpdateUsdToIdrRate}
         cashflows={journalState.cashflows}
         onAddCashflow={handleAddCashflow}
         onDeleteCashflow={handleDeleteCashflow}
+      />
+
+      <ScreenshotLightboxModal
+        trade={
+          activeScreenshotTradeId
+            ? summary.computedRows.find((r) => r.id === activeScreenshotTradeId) ??
+              overallSummary.computedRows.find((r) => r.id === activeScreenshotTradeId) ??
+              null
+            : null
+        }
+        fullImageUrl={activeScreenshotTradeId ? screenshotCache[activeScreenshotTradeId] ?? null : null}
+        isLoading={isLoadingScreenshot}
+        loadError={screenshotLoadError}
+        displayCurrency={displayCurrency}
+        usdToIdrRate={usdToIdrRate}
+        onClose={() => setActiveScreenshotTradeId(null)}
+        onReplaceScreenshot={handleAttachOrReplaceScreenshot}
+        onRemoveScreenshot={handleRemoveScreenshot}
       />
     </div>
   );

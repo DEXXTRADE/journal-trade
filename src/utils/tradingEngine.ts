@@ -5,6 +5,7 @@ import type {
   DailyCircuitBreakerDay,
   DashboardSummary,
   DateRangeFilter,
+  DisplayCurrency,
   EquityPoint,
   MethodStats,
   PairStats,
@@ -13,6 +14,8 @@ import type {
 
 export const DEFAULT_INITIAL_CAPITAL_IDR = 200000;
 export const DEFAULT_JOURNAL_NAME = 'JurnalFx';
+export const DEFAULT_USD_TO_IDR_RATE = 16000;
+export const CENTS_PER_USD = 100;
 export const DAILY_LOSS_LIMIT = 3;
 
 export const BLUEPRINT_LIMITS = {
@@ -24,8 +27,68 @@ export const BLUEPRINT_LIMITS = {
   DATE_LABEL_MAX: 30,
   CLIENT_CREATED_AT_MAX: 40,
   MAX_AMOUNT_IDR: 1_000_000_000_000,
+  MAX_USD_TO_IDR_RATE: 1_000_000,
+  SCREENSHOT_THUMB_MAX: 24_000,
+  SCREENSHOT_FULL_MAX: 450_000,
   DATE_KEY_PATTERN: /^\d{4}-\d{2}-\d{2}$/,
 } as const;
+
+export function sanitizeUsdToIdrRate(rate?: number): number {
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
+    return DEFAULT_USD_TO_IDR_RATE;
+  }
+  return Math.max(1, Math.min(BLUEPRINT_LIMITS.MAX_USD_TO_IDR_RATE, Math.round(rate * 100) / 100));
+}
+
+export function idrToCurrency(
+  amountIdr: number,
+  currency: DisplayCurrency,
+  usdToIdrRate: number = DEFAULT_USD_TO_IDR_RATE
+): number {
+  if (!Number.isFinite(amountIdr)) return 0;
+  const safeRate = sanitizeUsdToIdrRate(usdToIdrRate);
+  if (currency === 'USD') {
+    return amountIdr / safeRate;
+  }
+  if (currency === 'CENT') {
+    return (amountIdr / safeRate) * CENTS_PER_USD;
+  }
+  return amountIdr;
+}
+
+export function currencyToIdr(
+  amount: number,
+  currency: DisplayCurrency,
+  usdToIdrRate: number = DEFAULT_USD_TO_IDR_RATE
+): number {
+  if (!Number.isFinite(amount)) return 0;
+  const safeRate = sanitizeUsdToIdrRate(usdToIdrRate);
+  if (currency === 'USD') {
+    return Math.round(amount * safeRate);
+  }
+  if (currency === 'CENT') {
+    return Math.round((amount / CENTS_PER_USD) * safeRate);
+  }
+  return Math.round(amount);
+}
+
+export function getCurrencyUnitLabel(currency: DisplayCurrency): string {
+  if (currency === 'USD') return 'USD ($)';
+  if (currency === 'CENT') return 'Cent (USC)';
+  return 'Rp (IDR)';
+}
+
+export function getCurrencyShortLabel(currency: DisplayCurrency): string {
+  if (currency === 'USD') return 'USD';
+  if (currency === 'CENT') return 'USC';
+  return 'IDR';
+}
+
+export function getCurrencyInputStep(currency: DisplayCurrency): string {
+  if (currency === 'USD') return '0.01';
+  if (currency === 'CENT') return '0.1';
+  return '100';
+}
 
 export function getLocalDateKey(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -63,6 +126,41 @@ export function formatIdr(amount: number, showPlus = false): string {
     return `+Rp${absFormatted}`;
   }
   return `Rp${absFormatted}`;
+}
+
+export function formatMoney(
+  amountIdr: number,
+  currency: DisplayCurrency = 'IDR',
+  usdToIdrRate: number = DEFAULT_USD_TO_IDR_RATE,
+  showPlus = false
+): string {
+  if (currency === 'IDR') {
+    return formatIdr(amountIdr, showPlus);
+  }
+
+  const converted = idrToCurrency(amountIdr, currency, usdToIdrRate);
+  if (currency === 'USD') {
+    const absRaw = Math.abs(converted);
+    const maxDigits = absRaw > 0 && absRaw < 0.01 ? 4 : 2;
+    const rounded = Number(converted.toFixed(maxDigits));
+    const absFormatted = Math.abs(rounded).toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: maxDigits,
+    });
+    if (rounded < 0) return `-$${absFormatted}`;
+    if (rounded > 0 && showPlus) return `+$${absFormatted}`;
+    return `$${absFormatted}`;
+  }
+
+  // CENT (USC) — 1 USD = 100 Cent
+  const rounded = Number(converted.toFixed(2));
+  const absFormatted = Math.abs(rounded).toLocaleString('id-ID', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+  if (rounded < 0) return `-${absFormatted} USC`;
+  if (rounded > 0 && showPlus) return `+${absFormatted} USC`;
+  return `${absFormatted} USC`;
 }
 
 export function formatShortDateLabel(dateKey: string): string {

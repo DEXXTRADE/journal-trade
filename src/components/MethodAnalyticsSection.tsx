@@ -1,12 +1,14 @@
 import { ArrowDownRight, ArrowUpRight, Filter, Layers } from 'lucide-react';
-import type { MethodStats } from '../types/journal';
-import { formatIdr } from '../utils/tradingEngine';
+import type { DisplayCurrency, MethodStats } from '../types/journal';
+import { formatMoney } from '../utils/tradingEngine';
 
 interface MethodAnalyticsSectionProps {
   methodStats: MethodStats[];
   bestMethod: MethodStats | null;
   worstMethod: MethodStats | null;
   selectedMethodFilter: string;
+  displayCurrency: DisplayCurrency;
+  usdToIdrRate: number;
   onSelectMethodFilter: (method: string) => void;
 }
 
@@ -15,6 +17,8 @@ export function MethodAnalyticsSection({
   bestMethod,
   worstMethod,
   selectedMethodFilter,
+  displayCurrency,
+  usdToIdrRate,
   onSelectMethodFilter,
 }: MethodAnalyticsSectionProps) {
   const maxAbsPnL = Math.max(
@@ -76,10 +80,10 @@ export function MethodAnalyticsSection({
                 </div>
                 <div className="text-right">
                   <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                    {bestMethod ? formatIdr(bestMethod.netPnLIdr, true) : '-'}
+                    {bestMethod ? formatMoney(bestMethod.netPnLIdr, displayCurrency, usdToIdrRate, true) : '-'}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                    Rata-rata {bestMethod ? formatIdr(bestMethod.avgPnLIdr, true) : '-'}/trade
+                    Rata-rata {bestMethod ? formatMoney(bestMethod.avgPnLIdr, displayCurrency, usdToIdrRate, true) : '-'}/trade
                   </div>
                 </div>
               </div>
@@ -120,10 +124,10 @@ export function MethodAnalyticsSection({
                           : 'text-slate-800 dark:text-slate-200'
                       }`}
                     >
-                      {formatIdr(worstMethod.netPnLIdr, true)}
+                      {formatMoney(worstMethod.netPnLIdr, displayCurrency, usdToIdrRate, true)}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                      Rata-rata {formatIdr(worstMethod.avgPnLIdr, true)}/trade
+                      Rata-rata {formatMoney(worstMethod.avgPnLIdr, displayCurrency, usdToIdrRate, true)}/trade
                     </div>
                   </div>
                 )}
@@ -217,7 +221,7 @@ export function MethodAnalyticsSection({
                             : 'text-rose-700 dark:text-rose-400'
                         }`}
                       >
-                        {formatIdr(m.netPnLIdr, true)}
+                        {formatMoney(m.netPnLIdr, displayCurrency, usdToIdrRate, true)}
                       </div>
                     </div>
                   </button>
@@ -282,7 +286,7 @@ export function MethodAnalyticsSection({
                             : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
-                        {formatIdr(m.avgPnLIdr, true)}
+                        {formatMoney(m.avgPnLIdr, displayCurrency, usdToIdrRate, true)}
                       </td>
                       <td
                         className={`py-2.5 pl-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
@@ -293,7 +297,7 @@ export function MethodAnalyticsSection({
                             : 'text-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        {formatIdr(m.netPnLIdr, true)}
+                        {formatMoney(m.netPnLIdr, displayCurrency, usdToIdrRate, true)}
                       </td>
                     </tr>
                   );

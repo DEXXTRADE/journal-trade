@@ -15,9 +15,14 @@ test('firestore.rules enforces global deny-all and restricts workspace to main j
 test('firestore.rules enforces blueprint length limits, theme enum, strict keys, and server timestamps', () => {
   assert.match(rules, /data\.journalName\.size\(\)\s*<=\s*40/);
   assert.match(rules, /data\.theme in \['light', 'dark'\]/);
+  assert.match(rules, /data\.displayCurrency in \['IDR', 'USD', 'CENT'\]/);
+  assert.match(rules, /data\.usdToIdrRate\s*<=\s*1000000/);
   assert.match(rules, /data\.method\.size\(\)\s*<=\s*80/);
   assert.match(rules, /data\.pair\.size\(\)\s*<=\s*20/);
   assert.match(rules, /data\.note\.size\(\)\s*<=\s*500/);
+  assert.match(rules, /data\.screenshotThumb\.size\(\)\s*<=\s*24000/);
+  assert.match(rules, /match \/screenshots\/\{tradeId\}/);
+  assert.match(rules, /data\.imageDataUrl\.size\(\)\s*<=\s*450000/);
   assert.match(rules, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rules, /incoming\(\)\.updatedAt == request\.time/);
   assert.match(rules, /hasOnly\(/);

@@ -1,15 +1,25 @@
-import { useMemo, useState } from 'react';
-import { Download, Plus, Search, Trash2 } from 'lucide-react';
-import type { ComputedTradeRow, TradeOutcome } from '../types/journal';
-import { formatIdr } from '../utils/tradingEngine';
+import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { Download, ImagePlus, Loader2, Plus, Search, Trash2 } from 'lucide-react';
+import type { ComputedTradeRow, DisplayCurrency, TradeOutcome } from '../types/journal';
+import {
+  formatMoney,
+  getCurrencyShortLabel,
+  idrToCurrency,
+} from '../utils/tradingEngine';
+import { compressTradeScreenshot } from '../utils/imageCompressor';
+import type { ScreenshotPayload } from '../services/firestoreJournal';
 
 interface JournalLogTableProps {
   rows: ComputedTradeRow[];
   availableMethods: string[];
   methodFilter: string;
+  displayCurrency: DisplayCurrency;
+  usdToIdrRate: number;
   onMethodFilterChange: (method: string) => void;
-  onDeleteTrade: (id: string) => void;
+  onDeleteTrade: (id: string, hasScreenshot?: boolean) => void;
   onOpenAddModal: () => void;
+  onOpenScreenshot: (row: ComputedTradeRow) => void;
+  onQuickAttachScreenshot: (tradeId: string, screenshot: ScreenshotPayload) => Promise<void>;
 }
 
 type OutcomeFilter = 'ALL' | TradeOutcome;
@@ -18,12 +28,20 @@ export function JournalLogTable({
   rows,
   availableMethods,
   methodFilter,
+  displayCurrency,
+  usdToIdrRate,
   onMethodFilterChange,
   onDeleteTrade,
   onOpenAddModal,
+  onOpenScreenshot,
+  onQuickAttachScreenshot,
 }: JournalLogTableProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('ALL');
+  const [uploadingTradeId, setUploadingTradeId] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const targetTradeIdRef = useRef<string | null>(null);
+  const quickFileInputRef = useRef<HTMLInputElement>(null);
 
   const usedMethods = useMemo(() => {
     const set = new Set(rows.map((r) => r.method));
@@ -50,7 +68,37 @@ export function JournalLogTable({
     });
   }, [rows, searchQuery, outcomeFilter, methodFilter]);
 
+  const handleQuickUploadClick = (tradeId: string) => {
+    setUploadError(null);
+    targetTradeIdRef.current = tradeId;
+    quickFileInputRef.current?.click();
+  };
+
+  const handleQuickFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const tradeId = targetTradeIdRef.current;
+    if (!file || !tradeId) return;
+
+    setUploadError(null);
+    setUploadingTradeId(tradeId);
+    try {
+      const compressed = await compressTradeScreenshot(file);
+      await onQuickAttachScreenshot(tradeId, {
+        mimeType: compressed.mimeType,
+        fullDataUrl: compressed.fullDataUrl,
+        thumbDataUrl: compressed.thumbDataUrl,
+      });
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Gagal mengunggah foto trade.');
+    } finally {
+      setUploadingTradeId(null);
+      targetTradeIdRef.current = null;
+      if (quickFileInputRef.current) quickFileInputRef.current.value = '';
+    }
+  };
+
   const handleExportCsv = () => {
+    const curLabel = getCurrencyShortLabel(displayCurrency);
     const header = [
       'No',
       'Tanggal',
@@ -60,11 +108,18 @@ export function JournalLogTable({
       'Metode',
       'Risiko (%)',
       'Hasil',
-      'Profit/Loss (Rp)',
-      'Saldo Akhir (Rp)',
+      `Profit/Loss (${curLabel})`,
+      `Saldo Akhir (${curLabel})`,
+      'Profit/Loss (IDR)',
+      'Foto',
       'Catatan',
     ];
     const escapeCell = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
+    const formatCsvNum = (idr: number) => {
+      if (displayCurrency === 'IDR') return Math.round(idr);
+      return Number(idrToCurrency(idr, displayCurrency, usdToIdrRate).toFixed(2));
+    };
+
     const csvLines = [
       header.map(escapeCell).join(','),
       ...filteredRows.map((r) =>
@@ -77,8 +132,10 @@ export function JournalLogTable({
           r.method,
           `${r.riskPercent}%`,
           r.outcome,
+          formatCsvNum(r.pnlIdr),
+          formatCsvNum(r.endingBalanceIdr),
           r.pnlIdr,
-          r.endingBalanceIdr,
+          r.hasScreenshot ? 'Ada' : 'Tidak',
           r.note,
         ]
           .map(escapeCell)
@@ -99,13 +156,22 @@ export function JournalLogTable({
       aria-labelledby="heading-log-jurnal"
       className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 rounded-xl p-6 transition-colors"
     >
+      <input
+        ref={quickFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleQuickFileChange}
+        className="sr-only"
+        aria-label="Unggah foto screenshot trade"
+      />
+
       <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
         <div>
           <h2 id="heading-log-jurnal" className="text-base font-semibold text-slate-900 dark:text-slate-100">
             Riwayat Transaksi (Trade Log)
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Daftar lengkap seluruh trade beserta metode setup, hasil, saldo akhir, dan catatan eksekusi.
+            Daftar lengkap trade beserta foto screenshot setup, metode, hasil, saldo akhir, dan catatan.
           </p>
         </div>
 
@@ -181,6 +247,15 @@ export function JournalLogTable({
         </div>
       </div>
 
+      {uploadError && (
+        <div
+          role="alert"
+          className="mt-3 p-2.5 text-xs text-rose-800 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg"
+        >
+          {uploadError}
+        </div>
+      )}
+
       {rows.length === 0 ? (
         <div className="py-12 text-center space-y-3">
           <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -210,6 +285,7 @@ export function JournalLogTable({
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400">
                 <th scope="col" className="py-3 pr-2.5 whitespace-nowrap">No</th>
+                <th scope="col" className="py-3 px-2.5 whitespace-nowrap">Foto</th>
                 <th scope="col" className="py-3 px-2.5 whitespace-nowrap">Tanggal / Sesi</th>
                 <th scope="col" className="py-3 px-2.5 whitespace-nowrap">Pair</th>
                 <th scope="col" className="py-3 px-2.5 whitespace-nowrap">Posisi</th>
@@ -238,44 +314,77 @@ export function JournalLogTable({
                     ? 'text-rose-700 dark:text-rose-400 font-semibold'
                     : 'text-slate-600 dark:text-slate-400';
 
+                const isUploadingRow = uploadingTradeId === row.id;
+
                 return (
                   <tr key={row.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors">
-                    <td className="py-3 pr-2.5 font-mono tabular-nums text-slate-500 dark:text-slate-400 align-top whitespace-nowrap">
+                    <td className="py-3 pr-2.5 font-mono tabular-nums text-slate-500 dark:text-slate-400 align-middle whitespace-nowrap">
                       {row.no}
                     </td>
-                    <td className="py-3 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap align-top">
+                    <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
+                      {isUploadingRow ? (
+                        <div className="w-14 h-10 rounded-md border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center bg-slate-50 dark:bg-slate-900">
+                          <Loader2 className="w-4 h-4 animate-spin text-teal-600" aria-hidden="true" />
+                        </div>
+                      ) : row.hasScreenshot && row.screenshotThumb ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenScreenshot(row)}
+                          aria-label={`Lihat screenshot trade #${row.no} ${row.pair}`}
+                          title="Klik untuk memperbesar screenshot"
+                          className="group relative block w-14 h-10 rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 hover:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/40 transition-all"
+                        >
+                          <img
+                            src={row.screenshotThumb}
+                            alt={`Screenshot #${row.no} ${row.pair}`}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-150"
+                          />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickUploadClick(row.id)}
+                          aria-label={`Tambah screenshot trade #${row.no} ${row.pair}`}
+                          title="Tambah foto screenshot"
+                          className="w-14 h-10 rounded-md border border-dashed border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-teal-600 dark:hover:text-teal-400 hover:border-teal-500 dark:hover:border-teal-500 flex items-center justify-center transition-colors"
+                        >
+                          <ImagePlus className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      )}
+                    </td>
+                    <td className="py-3 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap align-middle">
                       <span>{row.dateLabel}</span>
                       <span className="text-slate-400 dark:text-slate-600 mx-1" aria-hidden="true">·</span>
                       <span className="text-slate-500 dark:text-slate-400 text-xs">{row.session}</span>
                     </td>
-                    <td className="py-3 px-2.5 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap align-top">
+                    <td className="py-3 px-2.5 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap align-middle">
                       {row.pair}
                     </td>
-                    <td className="py-3 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap align-top">
+                    <td className="py-3 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap align-middle">
                       {row.position}
                     </td>
-                    <td className="py-3 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap align-top">
+                    <td className="py-3 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap align-middle">
                       {row.method}
                     </td>
-                    <td className="py-3 px-2.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap align-top">
+                    <td className="py-3 px-2.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap align-middle">
                       {row.riskPercent.toFixed(1)}%
                     </td>
-                    <td className={`py-3 px-2.5 whitespace-nowrap align-top ${outcomeTextClass}`}>
+                    <td className={`py-3 px-2.5 whitespace-nowrap align-middle ${outcomeTextClass}`}>
                       {row.outcome}
                     </td>
-                    <td className={`py-3 px-2.5 text-right font-mono tabular-nums whitespace-nowrap align-top ${pnlClass}`}>
-                      {formatIdr(row.pnlIdr, true)}
+                    <td className={`py-3 px-2.5 text-right font-mono tabular-nums whitespace-nowrap align-middle ${pnlClass}`}>
+                      {formatMoney(row.pnlIdr, displayCurrency, usdToIdrRate, true)}
                     </td>
-                    <td className="py-3 px-2.5 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap align-top">
-                      {formatIdr(row.endingBalanceIdr)}
+                    <td className="py-3 px-2.5 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap align-middle">
+                      {formatMoney(row.endingBalanceIdr, displayCurrency, usdToIdrRate)}
                     </td>
-                    <td className="py-3 px-2.5 text-slate-600 dark:text-slate-400 text-xs leading-relaxed min-w-[200px] align-top">
+                    <td className="py-3 px-2.5 text-slate-600 dark:text-slate-400 text-xs leading-relaxed min-w-[200px] align-middle">
                       {row.note || '—'}
                     </td>
-                    <td className="py-3 pl-2 text-right align-top whitespace-nowrap">
+                    <td className="py-3 pl-2 text-right align-middle whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => onDeleteTrade(row.id)}
+                        onClick={() => onDeleteTrade(row.id, row.hasScreenshot)}
                         aria-label={`Hapus trade #${row.no} ${row.pair}`}
                         className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-md transition-colors"
                       >

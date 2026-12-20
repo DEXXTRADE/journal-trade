@@ -1,12 +1,18 @@
 import { AlertTriangle, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { CircuitBreakerStatus } from '../types/journal';
-import { formatIdr, formatShortDateLabel } from '../utils/tradingEngine';
+import type { CircuitBreakerStatus, DisplayCurrency } from '../types/journal';
+import { formatMoney, formatShortDateLabel } from '../utils/tradingEngine';
 
 interface CircuitBreakerBannerProps {
   status: CircuitBreakerStatus;
+  displayCurrency: DisplayCurrency;
+  usdToIdrRate: number;
 }
 
-export function CircuitBreakerBanner({ status }: CircuitBreakerBannerProps) {
+export function CircuitBreakerBanner({
+  status,
+  displayCurrency,
+  usdToIdrRate,
+}: CircuitBreakerBannerProps) {
   const {
     dailyLossLimit,
     todayDateKey,
@@ -82,7 +88,7 @@ export function CircuitBreakerBanner({ status }: CircuitBreakerBannerProps) {
                 <>
                   Total kerugian hari ini mencapai{' '}
                   <span className="font-mono tabular-nums font-semibold text-rose-700 dark:text-rose-300">
-                    -{formatIdr(todayLossIdr)}
+                    -{formatMoney(todayLossIdr, displayCurrency, usdToIdrRate)}
                   </span>
                   . Hentikan eksekusi entry baru hari ini dan evaluasi setup sebelum sesi berikutnya.
                 </>
@@ -94,7 +100,7 @@ export function CircuitBreakerBanner({ status }: CircuitBreakerBannerProps) {
                 <>
                   1 loss lagi hari ini (saat ini{' '}
                   <span className="font-mono tabular-nums font-semibold text-amber-800 dark:text-amber-300">
-                    -{formatIdr(todayLossIdr)}
+                    -{formatMoney(todayLossIdr, displayCurrency, usdToIdrRate)}
                   </span>
                   ) akan mengaktifkan rem darurat. Perketat seleksi setup atau kurangi ukuran risiko.
                 </>
@@ -106,7 +112,7 @@ export function CircuitBreakerBanner({ status }: CircuitBreakerBannerProps) {
                       {' '}
                       Loss hari ini:{' '}
                       <span className="font-mono tabular-nums font-semibold text-rose-700 dark:text-rose-400">
-                        -{formatIdr(todayLossIdr)}
+                        -{formatMoney(todayLossIdr, displayCurrency, usdToIdrRate)}
                       </span>
                       .
                     </>
@@ -123,7 +129,7 @@ export function CircuitBreakerBanner({ status }: CircuitBreakerBannerProps) {
                     key={day.dateKey}
                     className="font-mono tabular-nums text-rose-700 dark:text-rose-300 font-semibold"
                   >
-                    {day.dateLabel} ({day.lossCount}x Loss · -{formatIdr(day.totalLossIdr)})
+                    {day.dateLabel} ({day.lossCount}x Loss · -{formatMoney(day.totalLossIdr, displayCurrency, usdToIdrRate)})
                   </span>
                 ))}
               </div>

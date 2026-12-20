@@ -2,6 +2,7 @@ export type TradeDirection = 'Buy' | 'Sell';
 export type TradeOutcome = 'Win' | 'Loss' | 'BE';
 export type TradingSession = 'Asia' | 'London' | 'New York';
 export type ThemeMode = 'light' | 'dark';
+export type DisplayCurrency = 'IDR' | 'USD' | 'CENT';
 
 export interface TradeEntry {
   id: string;
@@ -15,6 +16,8 @@ export interface TradeEntry {
   outcome: TradeOutcome;
   pnlIdr: number;
   note: string;
+  hasScreenshot?: boolean;
+  screenshotThumb?: string;
   createdAt: string;
 }
 

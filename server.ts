@@ -57,12 +57,22 @@ app.post('/api/analyze-trades', async (req, res) => {
       imageBase64,
       imageMimeType,
       referenceDate,
+      usdToIdrRate,
     } = req.body as {
       rawText?: string;
       imageBase64?: string;
       imageMimeType?: string;
       referenceDate?: string;
+      usdToIdrRate?: number;
     };
+
+    const safeUsdRate =
+      typeof usdToIdrRate === 'number' &&
+      Number.isFinite(usdToIdrRate) &&
+      usdToIdrRate > 0 &&
+      usdToIdrRate <= 1_000_000
+        ? usdToIdrRate
+        : 16000;
 
     const trimmedText = typeof rawText === 'string' ? rawText.trim() : '';
     const hasImage = typeof imageBase64 === 'string' && imageBase64.length > 0;
@@ -94,6 +104,7 @@ app.post('/api/analyze-trades', async (req, res) => {
 
     const promptText = [
       `Tanggal referensi: ${referenceDate || new Date().toISOString().slice(0, 10)}.`,
+      `Gunakan kurs konversi user: 1 USD = Rp${safeUsdRate} dan 1 USD = 100 Cent/USC (1 USC = Rp${safeUsdRate / 100}). Konversi nilai USD atau Cent/USC ke pnlIdr (Rupiah penuh).`,
       trimmedText
         ? `Catatan transaksi dari user:\n${trimmedText}`
         : 'Ekstrak seluruh transaksi yang terlihat pada screenshot terlampir.',

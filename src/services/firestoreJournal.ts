@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   query,
@@ -14,15 +15,22 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type { CashflowEntry, ThemeMode, TradeEntry } from '../types/journal';
+import type {
+  CashflowEntry,
+  DisplayCurrency,
+  ThemeMode,
+  TradeEntry,
+} from '../types/journal';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_INITIAL_CAPITAL_IDR,
   DEFAULT_JOURNAL_NAME,
   DEFAULT_JOURNAL_TRADES,
+  DEFAULT_USD_TO_IDR_RATE,
   formatShortDateLabel,
   getLocalDateKey,
   normalizeTradePnl,
+  sanitizeUsdToIdrRate,
 } from '../utils/tradingEngine';
 
 export const MAIN_JOURNAL_ID = 'main';
@@ -31,6 +39,14 @@ export interface JournalSettingsDoc {
   journalName: string;
   initialCapitalIdr: number;
   theme: ThemeMode;
+  displayCurrency: DisplayCurrency;
+  usdToIdrRate: number;
+}
+
+export interface ScreenshotPayload {
+  mimeType: 'image/webp' | 'image/jpeg' | 'image/png';
+  fullDataUrl: string;
+  thumbDataUrl: string;
 }
 
 function clampString(val: string, maxLen: number): string {
@@ -47,9 +63,19 @@ function sanitizeAmount(val: number, fallback = 1): number {
   return Math.max(1, Math.min(BLUEPRINT_LIMITS.MAX_AMOUNT_IDR, Math.round(val)));
 }
 
+function sanitizeDisplayCurrency(val: unknown): DisplayCurrency {
+  if (val === 'USD' || val === 'CENT') return val;
+  return 'IDR';
+}
+
+function isValidImageUrl(val: string | undefined): val is string {
+  return typeof val === 'string' && val.length >= 22 && val.startsWith('data:image/');
+}
+
 function buildTradePayload(
   trade: Omit<TradeEntry, 'id' | 'createdAt'>,
-  clientCreatedAt: string
+  clientCreatedAt: string,
+  screenshotThumb?: string
 ) {
   const dateKey = sanitizeDateKey(trade.dateKey);
   const dateLabel = clampString(
@@ -66,7 +92,7 @@ function buildTradePayload(
     Math.min(BLUEPRINT_LIMITS.MAX_AMOUNT_IDR, rawSigned)
   );
 
-  return {
+  const basePayload: Record<string, unknown> = {
     journalId: MAIN_JOURNAL_ID,
     dateKey,
     session: trade.session,
@@ -81,6 +107,13 @@ function buildTradePayload(
     clientCreatedAt: clampString(clientCreatedAt, BLUEPRINT_LIMITS.CLIENT_CREATED_AT_MAX),
     createdAt: serverTimestamp(),
   };
+
+  if (isValidImageUrl(screenshotThumb) && screenshotThumb.length <= BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX) {
+    basePayload.hasScreenshot = true;
+    basePayload.screenshotThumb = screenshotThumb;
+  }
+
+  return basePayload;
 }
 
 let inFlightEnsure: Promise<void> | null = null;
@@ -103,6 +136,8 @@ export async function ensureJournalSettings(): Promise<void> {
             journalName: DEFAULT_JOURNAL_NAME,
             initialCapitalIdr: DEFAULT_INITIAL_CAPITAL_IDR,
             theme: 'light',
+            displayCurrency: 'IDR',
+            usdToIdrRate: DEFAULT_USD_TO_IDR_RATE,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -132,6 +167,8 @@ export function subscribeJournalSettings(
           journalName: DEFAULT_JOURNAL_NAME,
           initialCapitalIdr: DEFAULT_INITIAL_CAPITAL_IDR,
           theme: 'light',
+          displayCurrency: 'IDR',
+          usdToIdrRate: DEFAULT_USD_TO_IDR_RATE,
         });
         return;
       }
@@ -146,6 +183,10 @@ export function subscribeJournalSettings(
             ? data.initialCapitalIdr
             : DEFAULT_INITIAL_CAPITAL_IDR,
         theme: data.theme === 'dark' ? 'dark' : 'light',
+        displayCurrency: sanitizeDisplayCurrency(data.displayCurrency),
+        usdToIdrRate: sanitizeUsdToIdrRate(
+          typeof data.usdToIdrRate === 'number' ? data.usdToIdrRate : undefined
+        ),
       });
     },
     (error) => {
@@ -173,6 +214,10 @@ export function subscribeTrades(
       const list: TradeEntry[] = snap.docs.map((d) => {
         const data = d.data();
         const dateKey = typeof data.dateKey === 'string' ? data.dateKey : getLocalDateKey();
+        const screenshotThumb =
+          typeof data.screenshotThumb === 'string' && isValidImageUrl(data.screenshotThumb)
+            ? data.screenshotThumb
+            : undefined;
         return {
           id: d.id,
           dateKey,
@@ -190,6 +235,8 @@ export function subscribeTrades(
             data.outcome === 'Loss' || data.outcome === 'BE' ? data.outcome : 'Win',
           pnlIdr: typeof data.pnlIdr === 'number' ? data.pnlIdr : 0,
           note: typeof data.note === 'string' ? data.note : '',
+          hasScreenshot: Boolean(data.hasScreenshot && screenshotThumb),
+          screenshotThumb,
           createdAt:
             typeof data.clientCreatedAt === 'string'
               ? data.clientCreatedAt
@@ -294,32 +341,112 @@ export async function updateThemeInDb(theme: ThemeMode): Promise<void> {
   }
 }
 
+export async function updateDisplayCurrencyInDb(displayCurrency: DisplayCurrency): Promise<void> {
+  const path = `journals/${MAIN_JOURNAL_ID}`;
+  const safeCurrency = sanitizeDisplayCurrency(displayCurrency);
+
+  try {
+    await updateDoc(doc(db, 'journals', MAIN_JOURNAL_ID), {
+      displayCurrency: safeCurrency,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUsdToIdrRateInDb(usdToIdrRate: number): Promise<void> {
+  const path = `journals/${MAIN_JOURNAL_ID}`;
+  const safeRate = sanitizeUsdToIdrRate(usdToIdrRate);
+
+  try {
+    await updateDoc(doc(db, 'journals', MAIN_JOURNAL_ID), {
+      usdToIdrRate: safeRate,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function addTradeInDb(
-  trade: Omit<TradeEntry, 'id' | 'createdAt'>
+  trade: Omit<TradeEntry, 'id' | 'createdAt'>,
+  screenshot?: ScreenshotPayload
 ): Promise<void> {
   const tradeId = `trade-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const path = `journals/${MAIN_JOURNAL_ID}/trades/${tradeId}`;
-  const payload = buildTradePayload(trade, new Date().toISOString());
+  const hasValidShot =
+    Boolean(screenshot) &&
+    isValidImageUrl(screenshot?.fullDataUrl) &&
+    screenshot!.fullDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX &&
+    isValidImageUrl(screenshot?.thumbDataUrl) &&
+    screenshot!.thumbDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX;
+
+  const tradePayload = buildTradePayload(
+    trade,
+    new Date().toISOString(),
+    hasValidShot ? screenshot!.thumbDataUrl : undefined
+  );
 
   try {
-    await setDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId), payload);
+    if (hasValidShot && screenshot) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId), tradePayload);
+      batch.set(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId), {
+        journalId: MAIN_JOURNAL_ID,
+        tradeId,
+        mimeType: screenshot.mimeType,
+        imageDataUrl: screenshot.fullDataUrl,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } else {
+      await setDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId), tradePayload);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
 export async function batchAddTradesInDb(
-  trades: Array<Omit<TradeEntry, 'id' | 'createdAt'>>
+  trades: Array<Omit<TradeEntry, 'id' | 'createdAt'>>,
+  sharedScreenshot?: ScreenshotPayload
 ): Promise<void> {
   const path = `journals/${MAIN_JOURNAL_ID}/trades`;
   const batch = writeBatch(db);
   const nowMs = Date.now();
+  const hasValidShot =
+    Boolean(sharedScreenshot) &&
+    isValidImageUrl(sharedScreenshot?.fullDataUrl) &&
+    sharedScreenshot!.fullDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX &&
+    isValidImageUrl(sharedScreenshot?.thumbDataUrl) &&
+    sharedScreenshot!.thumbDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX;
 
   trades.forEach((trade, idx) => {
     const tradeId = `imp-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
     const clientCreatedAt = new Date(nowMs + idx * 1000).toISOString();
     const ref = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
-    batch.set(ref, buildTradePayload(trade, clientCreatedAt));
+    batch.set(
+      ref,
+      buildTradePayload(
+        trade,
+        clientCreatedAt,
+        hasValidShot ? sharedScreenshot!.thumbDataUrl : undefined
+      )
+    );
+
+    if (hasValidShot && sharedScreenshot) {
+      const shotRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId);
+      batch.set(shotRef, {
+        journalId: MAIN_JOURNAL_ID,
+        tradeId,
+        mimeType: sharedScreenshot.mimeType,
+        imageDataUrl: sharedScreenshot.fullDataUrl,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   });
 
   try {
@@ -329,10 +456,103 @@ export async function batchAddTradesInDb(
   }
 }
 
-export async function deleteTradeInDb(tradeId: string): Promise<void> {
+export async function getTradeScreenshotFromDb(tradeId: string): Promise<string | null> {
+  const path = `journals/${MAIN_JOURNAL_ID}/screenshots/${tradeId}`;
+  try {
+    const snap = await getDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return typeof data.imageDataUrl === 'string' && isValidImageUrl(data.imageDataUrl)
+      ? data.imageDataUrl
+      : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function attachTradeScreenshotInDb(
+  tradeId: string,
+  screenshot: ScreenshotPayload
+): Promise<void> {
+  const path = `journals/${MAIN_JOURNAL_ID}/screenshots/${tradeId}`;
+  if (
+    !isValidImageUrl(screenshot.fullDataUrl) ||
+    screenshot.fullDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX ||
+    !isValidImageUrl(screenshot.thumbDataUrl) ||
+    screenshot.thumbDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX
+  ) {
+    throw new Error('Data screenshot tidak valid atau melebihi batas ukuran.');
+  }
+
+  try {
+    const shotRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId);
+    const tradeRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
+    const existingShot = await getDoc(shotRef);
+
+    const batch = writeBatch(db);
+    if (existingShot.exists()) {
+      batch.update(shotRef, {
+        mimeType: screenshot.mimeType,
+        imageDataUrl: screenshot.fullDataUrl,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(shotRef, {
+        journalId: MAIN_JOURNAL_ID,
+        tradeId,
+        mimeType: screenshot.mimeType,
+        imageDataUrl: screenshot.fullDataUrl,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.update(tradeRef, {
+      hasScreenshot: true,
+      screenshotThumb: screenshot.thumbDataUrl,
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeTradeScreenshotInDb(tradeId: string): Promise<void> {
+  const path = `journals/${MAIN_JOURNAL_ID}/screenshots/${tradeId}`;
+  try {
+    const shotRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId);
+    const tradeRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
+    const existingShot = await getDoc(shotRef);
+
+    const batch = writeBatch(db);
+    if (existingShot.exists()) {
+      batch.delete(shotRef);
+    }
+    batch.update(tradeRef, {
+      hasScreenshot: false,
+      screenshotThumb: '',
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteTradeInDb(
+  tradeId: string,
+  hasScreenshot = false
+): Promise<void> {
   const path = `journals/${MAIN_JOURNAL_ID}/trades/${tradeId}`;
   try {
-    await deleteDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId));
+    if (hasScreenshot) {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId));
+      batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId));
+      await batch.commit();
+    } else {
+      await deleteDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId));
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -394,7 +614,12 @@ export async function clearJournalDataInDb(): Promise<void> {
     ]);
 
     const batch = writeBatch(db);
-    tradesSnap.docs.forEach((d) => batch.delete(d.ref));
+    tradesSnap.docs.forEach((d) => {
+      batch.delete(d.ref);
+      if (d.data().hasScreenshot === true) {
+        batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', d.id));
+      }
+    });
     cashflowsSnap.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();
   } catch (error) {
@@ -421,7 +646,12 @@ export async function replaceWithDemoDataInDb(): Promise<void> {
     ]);
 
     const batch = writeBatch(db);
-    tradesSnap.docs.forEach((d) => batch.delete(d.ref));
+    tradesSnap.docs.forEach((d) => {
+      batch.delete(d.ref);
+      if (d.data().hasScreenshot === true) {
+        batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', d.id));
+      }
+    });
     cashflowsSnap.docs.forEach((d) => batch.delete(d.ref));
 
     batch.update(doc(db, 'journals', MAIN_JOURNAL_ID), {

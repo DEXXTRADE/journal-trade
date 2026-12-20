@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeDashboardSummary,
+  currencyToIdr,
   DEFAULT_JOURNAL_TRADES,
   formatIdr,
+  formatMoney,
   formatShortDateLabel,
   getLocalDateKey,
+  idrToCurrency,
 } from './tradingEngine';
 import type { CashflowEntry, TradeEntry } from '../types/journal';
 
@@ -131,4 +134,20 @@ test('computeDashboardSummary detects Circuit Breaker warning at 2 losses and tr
   assert.equal(triggeredSummary.circuitBreaker.hasAnyTriggeredDay, true);
   assert.equal(triggeredSummary.circuitBreaker.triggeredDays.length, 1);
   assert.equal(triggeredSummary.circuitBreaker.triggeredDays[0].lossCount, 3);
+});
+
+test('currency conversion and formatMoney support custom USD/IDR rate and 1 USD = 100 Cent', () => {
+  const customRate = 16500;
+  assert.equal(currencyToIdr(10, 'USD', customRate), 165000);
+  assert.equal(currencyToIdr(100, 'CENT', customRate), 16500);
+  assert.equal(currencyToIdr(150, 'CENT', customRate), 24750);
+
+  assert.equal(idrToCurrency(16500, 'USD', customRate), 1);
+  assert.equal(idrToCurrency(16500, 'CENT', customRate), 100);
+
+  assert.equal(formatMoney(16500, 'IDR', customRate), 'Rp16.500');
+  assert.equal(formatMoney(16500, 'USD', customRate, true), '+$1.00');
+  assert.equal(formatMoney(-24750, 'USD', customRate), '-$1.50');
+  assert.equal(formatMoney(16500, 'CENT', customRate, true), '+100 USC');
+  assert.equal(formatMoney(-8250, 'CENT', customRate), '-50 USC');
 });

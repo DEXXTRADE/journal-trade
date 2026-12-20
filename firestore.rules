@@ -27,13 +27,26 @@ service cloud.firestore {
       return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
 
+    function isImageDataUrl(val) {
+      return val is string && val.size() >= 22 && val[0:11] == 'data:image/';
+    }
+
     function parentJournalExists(journalId) {
       return existsAfter(/databases/$(database)/documents/journals/$(journalId));
     }
 
     function isValidJournalSettings(data, journalId) {
       return data.keys().hasAll(['journalId', 'journalName', 'initialCapitalIdr', 'theme', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['journalId', 'journalName', 'initialCapitalIdr', 'theme', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'journalId',
+          'journalName',
+          'initialCapitalIdr',
+          'theme',
+          'displayCurrency',
+          'usdToIdrRate',
+          'createdAt',
+          'updatedAt'
+        ])
         && data.journalId is string
         && data.journalId == journalId
         && data.journalName is string
@@ -44,6 +57,8 @@ service cloud.firestore {
         && data.initialCapitalIdr <= 1000000000000
         && data.theme is string
         && data.theme in ['light', 'dark']
+        && (!('displayCurrency' in data) || (data.displayCurrency is string && data.displayCurrency in ['IDR', 'USD', 'CENT']))
+        && (!('usdToIdrRate' in data) || ((data.usdToIdrRate is int || data.usdToIdrRate is float) && data.usdToIdrRate > 0 && data.usdToIdrRate <= 1000000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -76,6 +91,8 @@ service cloud.firestore {
           'outcome',
           'pnlIdr',
           'note',
+          'hasScreenshot',
+          'screenshotThumb',
           'clientCreatedAt',
           'createdAt'
         ])
@@ -105,10 +122,41 @@ service cloud.firestore {
         && data.pnlIdr <= 1000000000000
         && data.note is string
         && data.note.size() <= 500
+        && (!('hasScreenshot' in data) || data.hasScreenshot is bool)
+        && (!('screenshotThumb' in data) || (data.screenshotThumb is string && data.screenshotThumb.size() <= 24000 && (data.screenshotThumb == '' || isImageDataUrl(data.screenshotThumb))))
         && data.clientCreatedAt is string
         && data.clientCreatedAt.size() >= 1
         && data.clientCreatedAt.size() <= 40
         && data.createdAt is timestamp;
+    }
+
+    function isValidTradeScreenshot(data, journalId, tradeId) {
+      return data.keys().hasAll([
+          'journalId',
+          'tradeId',
+          'mimeType',
+          'imageDataUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'journalId',
+          'tradeId',
+          'mimeType',
+          'imageDataUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.journalId is string
+        && data.journalId == journalId
+        && data.tradeId is string
+        && data.tradeId == tradeId
+        && data.mimeType is string
+        && data.mimeType in ['image/webp', 'image/jpeg', 'image/png']
+        && isImageDataUrl(data.imageDataUrl)
+        && data.imageDataUrl.size() <= 450000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidCashflowEntry(data, journalId) {
@@ -167,8 +215,12 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['journalName', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['initialCapitalIdr', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayCurrency', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['usdToIdrRate', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayCurrency', 'usdToIdrRate', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['journalName', 'initialCapitalIdr', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['journalName', 'initialCapitalIdr', 'theme', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['journalName', 'initialCapitalIdr', 'theme', 'displayCurrency', 'usdToIdrRate', 'updatedAt'])
         );
       allow delete: if false;
 
@@ -179,7 +231,30 @@ service cloud.firestore {
           && isValidTradeEntry(incoming(), journalId)
           && incoming().createdAt == request.time
           && parentJournalExists(journalId);
-        allow update: if false;
+        allow update: if isMainJournal(journalId) && isValidId(journalId) && isValidId(tradeId)
+          && isValidTradeEntry(incoming(), journalId)
+          && incoming().journalId == existing().journalId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['hasScreenshot', 'screenshotThumb']);
+        allow delete: if isMainJournal(journalId) && isValidId(journalId) && isValidId(tradeId)
+          && existing().journalId == journalId;
+      }
+
+      match /screenshots/{tradeId} {
+        allow get: if isMainJournal(journalId) && isValidId(journalId) && isValidId(tradeId);
+        allow list: if false;
+        allow create: if isMainJournal(journalId) && isValidId(journalId) && isValidId(tradeId)
+          && isValidTradeScreenshot(incoming(), journalId, tradeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentJournalExists(journalId);
+        allow update: if isMainJournal(journalId) && isValidId(journalId) && isValidId(tradeId)
+          && isValidTradeScreenshot(incoming(), journalId, tradeId)
+          && incoming().journalId == existing().journalId
+          && incoming().tradeId == existing().tradeId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['mimeType', 'imageDataUrl', 'updatedAt']);
         allow delete: if isMainJournal(journalId) && isValidId(journalId) && isValidId(tradeId)
           && existing().journalId == journalId;
       }

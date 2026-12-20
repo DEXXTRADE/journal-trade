@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
-import type { EquityPoint } from '../types/journal';
-import { formatIdr } from '../utils/tradingEngine';
+import type { DisplayCurrency, EquityPoint } from '../types/journal';
+import { formatMoney } from '../utils/tradingEngine';
 
 interface EquityCurveChartProps {
   equityCurve: EquityPoint[];
   initialCapitalIdr: number;
+  displayCurrency: DisplayCurrency;
+  usdToIdrRate: number;
   isPeriodFiltered?: boolean;
 }
 
@@ -13,6 +15,8 @@ type CurveViewMode = 'total' | 'pure';
 export function EquityCurveChart({
   equityCurve,
   initialCapitalIdr,
+  displayCurrency,
+  usdToIdrRate,
   isPeriodFiltered = false,
 }: EquityCurveChartProps) {
   const [viewMode, setViewMode] = useState<CurveViewMode>('total');
@@ -153,7 +157,7 @@ export function EquityCurveChart({
             <div>
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Saldo Akun</div>
               <div className="text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                {formatIdr(activePoint?.totalBalanceIdr ?? 0)}
+                {formatMoney(activePoint?.totalBalanceIdr ?? 0, displayCurrency, usdToIdrRate)}
               </div>
             </div>
             <div>
@@ -161,7 +165,7 @@ export function EquityCurveChart({
                 {isPeriodFiltered ? 'Baseline Periode' : 'Modal Disetor'}
               </div>
               <div className="text-sm font-semibold font-mono tabular-nums text-slate-700 dark:text-slate-300 mt-0.5">
-                {formatIdr(activePoint?.depositedCapitalIdr ?? 0)}
+                {formatMoney(activePoint?.depositedCapitalIdr ?? 0, displayCurrency, usdToIdrRate)}
               </div>
             </div>
             <div>
@@ -175,7 +179,7 @@ export function EquityCurveChart({
                     : 'text-slate-700 dark:text-slate-300'
                 }`}
               >
-                {formatIdr(activePoint?.pureTradingPnLIdr ?? 0, true)}
+                {formatMoney(activePoint?.pureTradingPnLIdr ?? 0, displayCurrency, usdToIdrRate, true)}
               </div>
             </div>
           </div>
@@ -212,7 +216,7 @@ export function EquityCurveChart({
                       textAnchor="end"
                       className="fill-slate-500 dark:fill-slate-400 text-[11px] font-mono tabular-nums"
                     >
-                      {formatIdr(tick)}
+                      {formatMoney(tick, displayCurrency, usdToIdrRate)}
                     </text>
                   </g>
                 );
@@ -316,7 +320,7 @@ export function EquityCurveChart({
                       onFocus={() => setHoveredStep(pt.step)}
                       onMouseLeave={() => setHoveredStep(null)}
                       tabIndex={0}
-                      aria-label={`${pt.label}: Saldo ${formatIdr(pt.totalBalanceIdr)}`}
+                      aria-label={`${pt.label}: Saldo ${formatMoney(pt.totalBalanceIdr, displayCurrency, usdToIdrRate)}`}
                     />
                   </g>
                 );
