@@ -7,8 +7,10 @@ import type {
   DateRangeFilter,
   DisplayCurrency,
   EquityPoint,
+  GoalProgress,
   MethodStats,
   PairStats,
+  TodayPerformance,
   TradeEntry,
 } from '../types/journal';
 
@@ -24,6 +26,11 @@ export const BLUEPRINT_LIMITS = {
   PAIR_MAX: 20,
   NOTE_MAX: 500,
   CASHFLOW_NOTE_MAX: 300,
+  GOAL_TITLE_MAX: 60,
+  GOAL_NOTE_MAX: 300,
+  NOTE_TITLE_MAX: 80,
+  DAILY_NOTE_CONTENT_MAX: 3000,
+  AI_MESSAGE_TEXT_MAX: 6000,
   DATE_LABEL_MAX: 30,
   CLIENT_CREATED_AT_MAX: 40,
   MAX_AMOUNT_IDR: 1_000_000_000_000,
@@ -32,6 +39,56 @@ export const BLUEPRINT_LIMITS = {
   SCREENSHOT_FULL_MAX: 450_000,
   DATE_KEY_PATTERN: /^\d{4}-\d{2}-\d{2}$/,
 } as const;
+
+export function computeGoalProgress(
+  currentBalanceIdr: number,
+  targetAmountIdr: number
+): GoalProgress {
+  const safeTarget = Math.max(1, Math.round(Number.isFinite(targetAmountIdr) ? targetAmountIdr : 1));
+  const rawBalance = Number.isFinite(currentBalanceIdr) ? Math.round(currentBalanceIdr) : 0;
+  const clampedBalance = Math.max(0, rawBalance);
+  const rawPercent = (clampedBalance / safeTarget) * 100;
+  const progressPct = Math.min(100, Number(rawPercent.toFixed(1)));
+  const remainingPct = Math.max(0, Number((100 - Math.min(100, rawPercent)).toFixed(1)));
+  const isAchieved = rawBalance >= safeTarget;
+  const remainingIdr = isAchieved ? 0 : Math.max(0, safeTarget - rawBalance);
+  const surplusIdr = isAchieved ? rawBalance - safeTarget : 0;
+
+  return {
+    progressPct,
+    remainingPct,
+    remainingIdr,
+    surplusIdr,
+    isAchieved,
+  };
+}
+
+export function computeTodayPerformance(
+  trades: TradeEntry[],
+  todayDateKey: string = getLocalDateKey()
+): TodayPerformance {
+  const todayTrades = trades.filter((t) => t.dateKey === todayDateKey);
+  const winCount = todayTrades.filter((t) => t.outcome === 'Win').length;
+  const lossCount = todayTrades.filter((t) => t.outcome === 'Loss').length;
+  const beCount = todayTrades.filter((t) => t.outcome === 'BE').length;
+  const netPnLIdr = todayTrades.reduce(
+    (sum, t) => sum + normalizeTradePnl(t.outcome, t.pnlIdr),
+    0
+  );
+  const totalTrades = todayTrades.length;
+  const winRatePct = totalTrades > 0 ? Number(((winCount / totalTrades) * 100).toFixed(1)) : 0;
+
+  return {
+    dateKey: todayDateKey,
+    dateLabel: formatShortDateLabel(todayDateKey),
+    totalTrades,
+    winCount,
+    lossCount,
+    beCount,
+    netPnLIdr,
+    winRatePct,
+  };
+}
 
 export function sanitizeUsdToIdrRate(rate?: number): number {
   if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {

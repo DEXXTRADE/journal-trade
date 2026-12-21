@@ -7,31 +7,48 @@ import {
   Layers,
   Menu,
   Moon,
+  NotebookPen,
   Pencil,
   Plus,
   ShieldAlert,
+  Sparkles,
   Sun,
   Table2,
+  Target,
   Trash,
   Wallet,
   X,
 } from 'lucide-react';
 import {
+  addAiMessageInDb,
   addCashflowInDb,
+  addDailyNoteInDb,
+  addGoalInDb,
   addTradeInDb,
+  attachOrReplaceGoalPhotoInDb,
   attachTradeScreenshotInDb,
   batchAddTradesInDb,
+  clearAiMessagesInDb,
   clearJournalDataInDb,
   deleteCashflowInDb,
+  deleteDailyNoteInDb,
+  deleteGoalInDb,
   deleteTradeInDb,
   ensureJournalSettings,
+  getGoalPhotoFromDb,
   getTradeScreenshotFromDb,
+  removeGoalPhotoInDb,
   removeTradeScreenshotInDb,
   replaceWithDemoDataInDb,
+  subscribeAiMessages,
   subscribeCashflows,
+  subscribeDailyNotes,
+  subscribeGoals,
   subscribeJournalSettings,
   subscribeTrades,
+  updateDailyNoteInDb,
   updateDisplayCurrencyInDb,
+  updateGoalInDb,
   updateInitialCapitalInDb,
   updateJournalNameInDb,
   updateThemeInDb,
@@ -40,20 +57,31 @@ import {
   type ScreenshotPayload,
   type TradeScreenshotAction,
 } from './services/firestoreJournal';
+import { AddGoalModal } from './components/AddGoalModal';
+import { AddNoteModal } from './components/AddNoteModal';
 import { AddTradeModal } from './components/AddTradeModal';
+import { AiMentorSection } from './components/AiMentorSection';
 import { CapitalModal } from './components/CapitalModal';
 import { CircuitBreakerBanner } from './components/CircuitBreakerBanner';
+import { ConfirmDeleteGoalModal } from './components/ConfirmDeleteGoalModal';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
+import { ConfirmDeleteNoteModal } from './components/ConfirmDeleteNoteModal';
+import { DailyNotesSection } from './components/DailyNotesSection';
 import { DateRangeBar } from './components/DateRangeBar';
 import { EquityCurveChart } from './components/EquityCurveChart';
+import { GoalPhotoLightboxModal } from './components/GoalPhotoLightboxModal';
+import { GoalDashboardStrip, GoalsSection } from './components/GoalsSection';
 import { JournalLogTable } from './components/JournalLogTable';
 import { MethodAnalyticsSection } from './components/MethodAnalyticsSection';
 import { ScreenshotLightboxModal } from './components/ScreenshotLightboxModal';
 import type {
+  AiChatMessage,
   CashflowEntry,
   ComputedTradeRow,
+  DailyNote,
   DateRangeFilter,
   DisplayCurrency,
+  FinancialGoal,
   JournalState,
   ThemeMode,
   TradeDirection,
@@ -65,6 +93,7 @@ import {
   BLUEPRINT_LIMITS,
   CENTS_PER_USD,
   computeDashboardSummary,
+  computeTodayPerformance,
   DEFAULT_INITIAL_CAPITAL_IDR,
   DEFAULT_JOURNAL_NAME,
   DEFAULT_USD_TO_IDR_RATE,
@@ -76,7 +105,7 @@ import {
   normalizeTradePnl,
 } from './utils/tradingEngine';
 
-type ActiveView = 'dashboard' | 'methods' | 'journal';
+type ActiveView = 'dashboard' | 'methods' | 'journal' | 'goals' | 'notes' | 'ai';
 
 function sanitizeDirection(val: string): TradeDirection {
   return String(val).toLowerCase().includes('sell') ? 'Sell' : 'Buy';
@@ -133,6 +162,27 @@ export default function App() {
   const [isLoadingScreenshot, setIsLoadingScreenshot] = useState(false);
   const [screenshotLoadError, setScreenshotLoadError] = useState<string | null>(null);
 
+  // Financial goals / wishlist state
+  const [goals, setGoals] = useState<FinancialGoal[]>([]);
+  const [isGoalModalOpen, setIsGoalModalOpen] = useState(false);
+  const [editingGoal, setEditingGoal] = useState<FinancialGoal | null>(null);
+  const [deleteTargetGoal, setDeleteTargetGoal] = useState<FinancialGoal | null>(null);
+  const [isDeletingGoal, setIsDeletingGoal] = useState(false);
+  const [activeGoalPhotoId, setActiveGoalPhotoId] = useState<string | null>(null);
+  const [goalPhotoCache, setGoalPhotoCache] = useState<Record<string, string>>({});
+  const [isLoadingGoalPhoto, setIsLoadingGoalPhoto] = useState(false);
+  const [goalPhotoLoadError, setGoalPhotoLoadError] = useState<string | null>(null);
+
+  // Free-form daily notes state
+  const [notes, setNotes] = useState<DailyNote[]>([]);
+  const [isNoteModalOpen, setIsNoteModalOpen] = useState(false);
+  const [editingNote, setEditingNote] = useState<DailyNote | null>(null);
+  const [deleteTargetNote, setDeleteTargetNote] = useState<DailyNote | null>(null);
+  const [isDeletingNote, setIsDeletingNote] = useState(false);
+
+  // Persisted AI Analis chat messages
+  const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
+
   // Apply .dark class to <html> root whenever theme changes
   useEffect(() => {
     const root = document.documentElement;
@@ -149,6 +199,9 @@ export default function App() {
     let unsubSettings: (() => void) | null = null;
     let unsubTrades: (() => void) | null = null;
     let unsubCashflows: (() => void) | null = null;
+    let unsubGoals: (() => void) | null = null;
+    let unsubNotes: (() => void) | null = null;
+    let unsubAiMessages: (() => void) | null = null;
 
     setIsLoadingJournal(true);
 
@@ -160,9 +213,20 @@ export default function App() {
         let settingsLoaded = false;
         let tradesLoaded = false;
         let cashflowsLoaded = false;
+        let goalsLoaded = false;
+        let notesLoaded = false;
+        let aiMessagesLoaded = false;
 
         const markReadyIfAllLoaded = () => {
-          if (settingsLoaded && tradesLoaded && cashflowsLoaded && !isCancelled) {
+          if (
+            settingsLoaded &&
+            tradesLoaded &&
+            cashflowsLoaded &&
+            goalsLoaded &&
+            notesLoaded &&
+            aiMessagesLoaded &&
+            !isCancelled
+          ) {
             setIsLoadingJournal(false);
           }
         };
@@ -206,6 +270,39 @@ export default function App() {
             if (!isCancelled) setFatalSyncError(err);
           }
         );
+
+        unsubGoals = subscribeGoals(
+          (nextGoals) => {
+            setGoals(nextGoals);
+            goalsLoaded = true;
+            markReadyIfAllLoaded();
+          },
+          (err) => {
+            if (!isCancelled) setFatalSyncError(err);
+          }
+        );
+
+        unsubNotes = subscribeDailyNotes(
+          (nextNotes) => {
+            setNotes(nextNotes);
+            notesLoaded = true;
+            markReadyIfAllLoaded();
+          },
+          (err) => {
+            if (!isCancelled) setFatalSyncError(err);
+          }
+        );
+
+        unsubAiMessages = subscribeAiMessages(
+          (nextMessages) => {
+            setAiMessages(nextMessages);
+            aiMessagesLoaded = true;
+            markReadyIfAllLoaded();
+          },
+          (err) => {
+            if (!isCancelled) setFatalSyncError(err);
+          }
+        );
       } catch (err) {
         if (!isCancelled) {
           setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
@@ -220,6 +317,9 @@ export default function App() {
       unsubSettings?.();
       unsubTrades?.();
       unsubCashflows?.();
+      unsubGoals?.();
+      unsubNotes?.();
+      unsubAiMessages?.();
     };
   }, []);
 
@@ -250,6 +350,11 @@ export default function App() {
         dateRange
       ),
     [journalState.initialCapitalIdr, journalState.trades, journalState.cashflows, dateRange]
+  );
+
+  const todayStats = useMemo(
+    () => computeTodayPerformance(journalState.trades),
+    [journalState.trades]
   );
 
   const handleToggleTheme = async () => {
@@ -532,8 +637,152 @@ export default function App() {
     }
   };
 
+  const handleOpenAddGoal = () => {
+    setEditingGoal(null);
+    setIsGoalModalOpen(true);
+  };
+
+  const handleOpenEditGoal = (goal: FinancialGoal) => {
+    setEditingGoal(goal);
+    setIsGoalModalOpen(true);
+  };
+
+  const handleCloseGoalModal = () => {
+    setIsGoalModalOpen(false);
+    setEditingGoal(null);
+  };
+
+  const handleCreateGoal = async (
+    goalData: Omit<FinancialGoal, 'id' | 'createdAt' | 'hasPhoto' | 'photoThumb'>,
+    photo?: ScreenshotPayload
+  ) => {
+    await addGoalInDb(goalData, photo);
+  };
+
+  const handleUpdateGoal = async (
+    goalId: string,
+    goalData: Omit<FinancialGoal, 'id' | 'createdAt' | 'hasPhoto' | 'photoThumb'>,
+    photoAction: TradeScreenshotAction
+  ) => {
+    await updateGoalInDb(goalId, goalData, photoAction);
+    if (photoAction.mode === 'replace') {
+      setGoalPhotoCache((prev) => ({
+        ...prev,
+        [goalId]: photoAction.screenshot.fullDataUrl,
+      }));
+    } else if (photoAction.mode === 'remove') {
+      setGoalPhotoCache((prev) => {
+        if (!(goalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+    }
+  };
+
+  const handleConfirmDeleteGoal = async (goal: FinancialGoal) => {
+    if (isDeletingGoal) return;
+    setIsDeletingGoal(true);
+    try {
+      await deleteGoalInDb(goal.id, Boolean(goal.hasPhoto));
+      setGoalPhotoCache((prev) => {
+        if (!(goal.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[goal.id];
+        return next;
+      });
+      if (activeGoalPhotoId === goal.id) {
+        setActiveGoalPhotoId(null);
+      }
+      setDeleteTargetGoal(null);
+    } catch (err) {
+      setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setIsDeletingGoal(false);
+    }
+  };
+
+  const handleOpenGoalPhoto = async (goal: FinancialGoal) => {
+    setActiveGoalPhotoId(goal.id);
+    setGoalPhotoLoadError(null);
+    if (goalPhotoCache[goal.id]) return;
+
+    setIsLoadingGoalPhoto(true);
+    try {
+      const fullUrl = await getGoalPhotoFromDb(goal.id);
+      if (fullUrl) {
+        setGoalPhotoCache((prev) => ({ ...prev, [goal.id]: fullUrl }));
+      }
+    } catch (err) {
+      setGoalPhotoLoadError(
+        err instanceof Error ? err.message : 'Gagal memuat foto target resolusi penuh.'
+      );
+    } finally {
+      setIsLoadingGoalPhoto(false);
+    }
+  };
+
+  const handleAttachOrReplaceGoalPhoto = async (
+    goalId: string,
+    photo: ScreenshotPayload
+  ) => {
+    await attachOrReplaceGoalPhotoInDb(goalId, photo);
+    setGoalPhotoCache((prev) => ({ ...prev, [goalId]: photo.fullDataUrl }));
+  };
+
+  const handleRemoveGoalPhoto = async (goalId: string) => {
+    await removeGoalPhotoInDb(goalId);
+    setGoalPhotoCache((prev) => {
+      const next = { ...prev };
+      delete next[goalId];
+      return next;
+    });
+  };
+
+  const handleOpenAddNote = () => {
+    setEditingNote(null);
+    setIsNoteModalOpen(true);
+  };
+
+  const handleOpenEditNote = (note: DailyNote) => {
+    setEditingNote(note);
+    setIsNoteModalOpen(true);
+  };
+
+  const handleCloseNoteModal = () => {
+    setIsNoteModalOpen(false);
+    setEditingNote(null);
+  };
+
+  const handleCreateNote = async (noteData: Omit<DailyNote, 'id' | 'createdAt'>) => {
+    await addDailyNoteInDb(noteData);
+  };
+
+  const handleUpdateNote = async (
+    noteId: string,
+    noteData: Omit<DailyNote, 'id' | 'createdAt'>
+  ) => {
+    await updateDailyNoteInDb(noteId, noteData);
+  };
+
+  const handleConfirmDeleteNote = async (note: DailyNote) => {
+    if (isDeletingNote) return;
+    setIsDeletingNote(true);
+    try {
+      await deleteDailyNoteInDb(note.id);
+      setDeleteTargetNote(null);
+    } catch (err) {
+      setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setIsDeletingNote(false);
+    }
+  };
+
   const navItems: Array<{ id: ActiveView; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'goals', label: 'Target & Wishlist', icon: Target },
+    { id: 'notes', label: 'Catatan Harian', icon: NotebookPen },
+    { id: 'ai', label: 'AI Analis', icon: Sparkles },
     { id: 'methods', label: 'Analisa Metode', icon: Layers },
     { id: 'journal', label: 'Log Jurnal', icon: Table2 },
   ];
@@ -541,6 +790,12 @@ export default function App() {
   const activeViewTitle =
     activeView === 'dashboard'
       ? 'Dashboard Ringkasan'
+      : activeView === 'goals'
+      ? 'Target Keuangan & Wishlist'
+      : activeView === 'notes'
+      ? 'Catatan Harian Bebas'
+      : activeView === 'ai'
+      ? 'AI Analis & Mentor Trading'
       : activeView === 'methods'
       ? 'Analisa Metode Terbaik & Terburuk'
       : 'Log Jurnal Transaksi';
@@ -979,16 +1234,16 @@ export default function App() {
                 usdToIdrRate={usdToIdrRate}
               />
 
-              {/* 4-Column KPI Summary Strip */}
+              {/* 5-Column KPI Summary Strip (including Profit / Loss Hari Ini) */}
               <section
                 aria-label="Statistik utama"
-                className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
               >
                 <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 transition-colors">
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {summary.isPeriodFiltered ? 'Saldo Akhir Periode' : 'Saldo Akun Saat Ini'}
                   </div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                  <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5 break-all">
                     {formatMoney(summary.currentBalanceIdr, displayCurrency, usdToIdrRate)}
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
@@ -998,12 +1253,43 @@ export default function App() {
                   </div>
                 </div>
 
+                <div
+                  className={`bg-white dark:bg-[#111827] border rounded-xl p-5 transition-colors ${
+                    todayStats.netPnLIdr > 0
+                      ? 'border-emerald-200/90 dark:border-emerald-900/70'
+                      : todayStats.netPnLIdr < 0
+                      ? 'border-rose-200/90 dark:border-rose-900/70'
+                      : 'border-slate-200/90 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span>Profit / Loss Hari Ini</span>
+                    <span className="font-mono text-[10px] text-slate-400">{todayStats.dateLabel}</span>
+                  </div>
+                  <div
+                    className={`text-xl font-bold font-mono tabular-nums mt-1.5 break-all ${
+                      todayStats.netPnLIdr > 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : todayStats.netPnLIdr < 0
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {formatMoney(todayStats.netPnLIdr, displayCurrency, usdToIdrRate, true)}
+                  </div>
+                  <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
+                    {todayStats.totalTrades === 0
+                      ? 'Belum ada trade hari ini'
+                      : `${todayStats.totalTrades} trade · ${todayStats.winCount}W · ${todayStats.lossCount}L · ${todayStats.beCount}BE`}
+                  </div>
+                </div>
+
                 <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 transition-colors">
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {summary.isPeriodFiltered ? 'Profit / Loss Periode' : 'Profit / Loss Bersih'}
                   </div>
                   <div
-                    className={`text-2xl font-bold font-mono tabular-nums mt-1.5 ${
+                    className={`text-xl font-bold font-mono tabular-nums mt-1.5 break-all ${
                       summary.pureTradingPnLIdr > 0
                         ? 'text-emerald-700 dark:text-emerald-400'
                         : summary.pureTradingPnLIdr < 0
@@ -1024,7 +1310,7 @@ export default function App() {
 
                 <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 transition-colors">
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Win Rate</div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                  <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
                     {summary.winRatePct.toFixed(1)}%
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
@@ -1034,7 +1320,7 @@ export default function App() {
 
                 <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 transition-colors">
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Profit Factor</div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                  <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
                     {summary.profitFactor === null ? '∞' : summary.profitFactor.toFixed(2)}
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
@@ -1046,6 +1332,17 @@ export default function App() {
 
               {activeView === 'dashboard' && (
                 <>
+                  {/* Synced Financial Goal / Wishlist Highlight */}
+                  <GoalDashboardStrip
+                    goals={goals}
+                    currentBalanceIdr={overallSummary.currentBalanceIdr}
+                    displayCurrency={displayCurrency}
+                    usdToIdrRate={usdToIdrRate}
+                    onOpenGoalsView={() => setActiveView('goals')}
+                    onOpenAddGoal={handleOpenAddGoal}
+                    onOpenPhoto={handleOpenGoalPhoto}
+                  />
+
                   {/* Equity Curve + Pair Breakdown Split */}
                   <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
                     <div className="xl:col-span-8">
@@ -1187,6 +1484,43 @@ export default function App() {
                 </>
               )}
 
+              {activeView === 'goals' && (
+                <GoalsSection
+                  goals={goals}
+                  currentBalanceIdr={overallSummary.currentBalanceIdr}
+                  displayCurrency={displayCurrency}
+                  usdToIdrRate={usdToIdrRate}
+                  onOpenAddGoal={handleOpenAddGoal}
+                  onEditGoal={handleOpenEditGoal}
+                  onRequestDeleteGoal={setDeleteTargetGoal}
+                  onOpenPhoto={handleOpenGoalPhoto}
+                  onQuickAttachPhoto={handleAttachOrReplaceGoalPhoto}
+                />
+              )}
+
+              {activeView === 'notes' && (
+                <DailyNotesSection
+                  notes={notes}
+                  onOpenAddNote={handleOpenAddNote}
+                  onEditNote={handleOpenEditNote}
+                  onRequestDeleteNote={setDeleteTargetNote}
+                />
+              )}
+
+              {activeView === 'ai' && (
+                <AiMentorSection
+                  messages={aiMessages}
+                  overallSummary={overallSummary}
+                  todayStats={todayStats}
+                  goals={goals}
+                  notes={notes}
+                  displayCurrency={displayCurrency}
+                  usdToIdrRate={usdToIdrRate}
+                  onSaveMessage={addAiMessageInDb}
+                  onClearMessages={clearAiMessagesInDb}
+                />
+              )}
+
               {activeView === 'journal' && (
                 <JournalLogTable
                   rows={summary.computedRows}
@@ -1260,6 +1594,54 @@ export default function App() {
         onClose={() => setActiveScreenshotTradeId(null)}
         onReplaceScreenshot={handleAttachOrReplaceScreenshot}
         onRemoveScreenshot={handleRemoveScreenshot}
+      />
+
+      <AddGoalModal
+        isOpen={isGoalModalOpen}
+        onClose={handleCloseGoalModal}
+        displayCurrency={displayCurrency}
+        usdToIdrRate={usdToIdrRate}
+        editingGoal={editingGoal}
+        onCreateGoal={handleCreateGoal}
+        onUpdateGoal={handleUpdateGoal}
+      />
+
+      <ConfirmDeleteGoalModal
+        goal={deleteTargetGoal}
+        displayCurrency={displayCurrency}
+        usdToIdrRate={usdToIdrRate}
+        isDeleting={isDeletingGoal}
+        onCancel={() => setDeleteTargetGoal(null)}
+        onConfirm={handleConfirmDeleteGoal}
+      />
+
+      <GoalPhotoLightboxModal
+        goal={
+          activeGoalPhotoId ? goals.find((g) => g.id === activeGoalPhotoId) ?? null : null
+        }
+        fullImageUrl={activeGoalPhotoId ? goalPhotoCache[activeGoalPhotoId] ?? null : null}
+        isLoading={isLoadingGoalPhoto}
+        loadError={goalPhotoLoadError}
+        displayCurrency={displayCurrency}
+        usdToIdrRate={usdToIdrRate}
+        onClose={() => setActiveGoalPhotoId(null)}
+        onReplacePhoto={handleAttachOrReplaceGoalPhoto}
+        onRemovePhoto={handleRemoveGoalPhoto}
+      />
+
+      <AddNoteModal
+        isOpen={isNoteModalOpen}
+        onClose={handleCloseNoteModal}
+        editingNote={editingNote}
+        onCreateNote={handleCreateNote}
+        onUpdateNote={handleUpdateNote}
+      />
+
+      <ConfirmDeleteNoteModal
+        note={deleteTargetNote}
+        isDeleting={isDeletingNote}
+        onCancel={() => setDeleteTargetNote(null)}
+        onConfirm={handleConfirmDeleteNote}
       />
     </div>
   );

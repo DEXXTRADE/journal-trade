@@ -258,6 +258,222 @@
         "clientCreatedAt",
         "createdAt"
       ]
+    },
+    "FinancialGoal": {
+      "title": "FinancialGoal",
+      "description": "Financial target or wishlist item synced dynamically with the live account balance, with optional compact photo thumbnail.",
+      "type": "object",
+      "properties": {
+        "journalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the parent journal ('main')."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Name of the financial goal or wishlist item."
+        },
+        "targetAmountIdr": {
+          "type": "number",
+          "description": "Target price/amount in canonical IDR (> 0 and <= 1000000000000)."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional note or motivation for this goal."
+        },
+        "hasPhoto": {
+          "type": "boolean",
+          "description": "Whether a full-resolution photo is attached at /journals/{journalId}/goalPhotos/{goalId}."
+        },
+        "photoThumb": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24000,
+          "description": "Compact compressed thumbnail data URL (image/webp, image/jpeg, or image/png) rendered on goal cards."
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "ISO timestamp string for deterministic ordering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the goal document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the goal document was last updated."
+        }
+      },
+      "required": [
+        "journalId",
+        "title",
+        "targetAmountIdr",
+        "note",
+        "clientCreatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GoalPhoto": {
+      "title": "GoalPhoto",
+      "description": "Compressed full-resolution photo linked to a financial goal or wishlist item.",
+      "type": "object",
+      "properties": {
+        "journalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the parent journal ('main')."
+        },
+        "goalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the associated financial goal document."
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/webp", "image/jpeg", "image/png"],
+          "description": "MIME type of the compressed goal photo."
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 22,
+          "maxLength": 450000,
+          "description": "Compressed image data URL stored for full-size preview."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the goal photo was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the goal photo was last updated."
+        }
+      },
+      "required": ["journalId", "goalId", "mimeType", "imageDataUrl", "createdAt", "updatedAt"]
+    },
+    "DailyNote": {
+      "title": "DailyNote",
+      "description": "Free-form daily trading journal note or reflection saved by date.",
+      "type": "object",
+      "properties": {
+        "journalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the parent journal ('main')."
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Note date in YYYY-MM-DD format."
+        },
+        "dateLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "description": "Formatted Indonesian display date."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Short title or topic for the daily note."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000,
+          "description": "Free-form body text for daily thoughts, plans, or reflections."
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["Disiplin", "Tenang", "Percaya Diri", "Ragu", "Emosi", "Netral"],
+          "description": "Optional emotional or mindset tag."
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "ISO timestamp string for deterministic ordering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the note was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the note was last updated."
+        }
+      },
+      "required": [
+        "journalId",
+        "dateKey",
+        "dateLabel",
+        "title",
+        "content",
+        "mood",
+        "clientCreatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Persisted chat message exchanged with the AI Mentor & Analyst.",
+      "type": "object",
+      "properties": {
+        "journalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the parent journal ('main')."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Sender role ('user' or 'model')."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6000,
+          "description": "Message text content."
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "ISO timestamp string for deterministic ordering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the chat message was saved."
+        }
+      },
+      "required": ["journalId", "role", "text", "clientCreatedAt", "createdAt"]
     }
   },
   "firestore": {
@@ -276,6 +492,22 @@
     "/journals/{journalId}/cashflows/{cashflowId}": {
       "schema": { "$ref": "#/entities/CashflowEntry" },
       "description": "Stores all deposit and withdrawal cashflows belonging to the journal."
+    },
+    "/journals/{journalId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/FinancialGoal" },
+      "description": "Stores all financial targets and wishlist items synced with the live journal balance."
+    },
+    "/journals/{journalId}/goalPhotos/{goalId}": {
+      "schema": { "$ref": "#/entities/GoalPhoto" },
+      "description": "Stores compressed full-resolution photos linked to financial goals by goalId."
+    },
+    "/journals/{journalId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/DailyNote" },
+      "description": "Stores free-form daily notes and trading reflections."
+    },
+    "/journals/{journalId}/aiMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/AiMessage" },
+      "description": "Stores persisted conversation history with the AI Trading Analyst."
     }
   }
 }

@@ -30,3 +30,28 @@ test('firestore.rules enforces blueprint length limits, theme enum, strict keys,
   assert.match(rules, /hasOnly\(/);
   assert.match(rules, /existing\(\)\.journalId == journalId/);
 });
+
+test('firestore.rules secures financial goals and goalPhotos subcollections', () => {
+  assert.match(rules, /match \/goals\/\{goalId\}/);
+  assert.match(rules, /match \/goalPhotos\/\{goalId\}/);
+  assert.match(rules, /isValidFinancialGoal\(incoming\(\), journalId\)/);
+  assert.match(rules, /isValidGoalPhoto\(incoming\(\), journalId, goalId\)/);
+  assert.match(rules, /data\.title\.size\(\)\s*<=\s*60/);
+  assert.match(rules, /data\.photoThumb\.size\(\)\s*<=\s*24000/);
+  assert.match(rules, /data\.targetAmountIdr\s*<=\s*1000000000000/);
+});
+
+test('firestore.rules secures daily notes subcollection', () => {
+  assert.match(rules, /match \/notes\/\{noteId\}/);
+  assert.match(rules, /isValidDailyNote\(incoming\(\), journalId\)/);
+  assert.match(rules, /data\.title\.size\(\)\s*<=\s*80/);
+  assert.match(rules, /data\.content\.size\(\)\s*<=\s*3000/);
+  assert.match(rules, /data\.mood in \['Disiplin', 'Tenang', 'Percaya Diri', 'Ragu', 'Emosi', 'Netral'\]/);
+});
+
+test('firestore.rules secures aiMessages chat history subcollection', () => {
+  assert.match(rules, /match \/aiMessages\/\{messageId\}/);
+  assert.match(rules, /isValidAiMessage\(incoming\(\), journalId\)/);
+  assert.match(rules, /data\.role in \['user', 'model'\]/);
+  assert.match(rules, /data\.text\.size\(\)\s*<=\s*6000/);
+});

@@ -129,3 +129,63 @@ export async function compressTradeScreenshot(fileOrBlob: File | Blob): Promise<
     base64ForAi,
   };
 }
+
+export async function compressGoalPhoto(fileOrBlob: File | Blob): Promise<CompressedScreenshot> {
+  if (!fileOrBlob.type.startsWith('image/')) {
+    throw new Error('File harus berupa gambar (PNG, JPG, atau WebP).');
+  }
+
+  const img = await loadImageFromBlob(fileOrBlob);
+  const mimeType = detectPreferredMimeType();
+
+  const fullAttempts: Array<{ maxDim: number; quality: number }> = [
+    { maxDim: 1280, quality: 0.8 },
+    { maxDim: 1080, quality: 0.7 },
+    { maxDim: 900, quality: 0.6 },
+    { maxDim: 760, quality: 0.5 },
+    { maxDim: 600, quality: 0.42 },
+  ];
+
+  let fullDataUrl = '';
+  for (const attempt of fullAttempts) {
+    fullDataUrl = renderResizedDataUrl(img, attempt.maxDim, mimeType, attempt.quality);
+    if (fullDataUrl.length <= Math.min(BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX, 380_000)) {
+      break;
+    }
+  }
+
+  if (fullDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX) {
+    throw new Error('Ukuran gambar terlalu besar setelah kompresi. Gunakan foto yang lebih kecil.');
+  }
+
+  const thumbAttempts: Array<{ maxDim: number; quality: number }> = [
+    { maxDim: 480, quality: 0.68 },
+    { maxDim: 420, quality: 0.6 },
+    { maxDim: 360, quality: 0.54 },
+    { maxDim: 300, quality: 0.48 },
+    { maxDim: 240, quality: 0.44 },
+    { maxDim: 180, quality: 0.4 },
+  ];
+
+  let thumbDataUrl = '';
+  for (const attempt of thumbAttempts) {
+    thumbDataUrl = renderResizedDataUrl(img, attempt.maxDim, mimeType, attempt.quality);
+    if (thumbDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX - 500) {
+      break;
+    }
+  }
+
+  if (thumbDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX) {
+    thumbDataUrl = renderResizedDataUrl(img, 140, 'image/jpeg', 0.38);
+  }
+
+  const commaIdx = fullDataUrl.indexOf(',');
+  const base64ForAi = commaIdx >= 0 ? fullDataUrl.slice(commaIdx + 1) : fullDataUrl;
+
+  return {
+    mimeType,
+    fullDataUrl,
+    thumbDataUrl,
+    base64ForAi,
+  };
+}

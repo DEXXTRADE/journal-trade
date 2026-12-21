@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeDashboardSummary,
+  computeGoalProgress,
+  computeTodayPerformance,
   currencyToIdr,
   DEFAULT_JOURNAL_TRADES,
   formatIdr,
@@ -150,4 +152,102 @@ test('currency conversion and formatMoney support custom USD/IDR rate and 1 USD 
   assert.equal(formatMoney(-24750, 'USD', customRate), '-$1.50');
   assert.equal(formatMoney(16500, 'CENT', customRate, true), '+100 USC');
   assert.equal(formatMoney(-8250, 'CENT', customRate), '-50 USC');
+});
+
+test('computeGoalProgress calculates achieved percentage, remaining percentage, and surplus accurately', () => {
+  const partial = computeGoalProgress(255000, 1000000);
+  assert.equal(partial.progressPct, 25.5);
+  assert.equal(partial.remainingPct, 74.5);
+  assert.equal(partial.remainingIdr, 745000);
+  assert.equal(partial.surplusIdr, 0);
+  assert.equal(partial.isAchieved, false);
+
+  const negative = computeGoalProgress(-50000, 500000);
+  assert.equal(negative.progressPct, 0);
+  assert.equal(negative.remainingPct, 100);
+  assert.equal(negative.remainingIdr, 550000);
+  assert.equal(negative.isAchieved, false);
+
+  const achieved = computeGoalProgress(1250000, 1000000);
+  assert.equal(achieved.progressPct, 100);
+  assert.equal(achieved.remainingPct, 0);
+  assert.equal(achieved.remainingIdr, 0);
+  assert.equal(achieved.surplusIdr, 250000);
+  assert.equal(achieved.isAchieved, true);
+});
+
+test('computeTodayPerformance aggregates today profit, loss, BE, and win rate accurately', () => {
+  const today = '2026-12-21';
+  const yesterday = '2026-12-20';
+  const sampleTrades: TradeEntry[] = [
+    {
+      id: 't1',
+      dateKey: today,
+      session: 'London',
+      dateLabel: '21 Des 2026',
+      pair: 'XAUUSD',
+      position: 'Buy',
+      method: 'Breakout',
+      riskPercent: 1,
+      outcome: 'Win',
+      pnlIdr: 50000,
+      note: '',
+      createdAt: '2026-12-21T08:00:00Z',
+    },
+    {
+      id: 't2',
+      dateKey: today,
+      session: 'New York',
+      dateLabel: '21 Des 2026',
+      pair: 'EURUSD',
+      position: 'Sell',
+      method: 'Pullback',
+      riskPercent: 1,
+      outcome: 'Loss',
+      pnlIdr: -20000,
+      note: '',
+      createdAt: '2026-12-21T10:00:00Z',
+    },
+    {
+      id: 't3',
+      dateKey: today,
+      session: 'New York',
+      dateLabel: '21 Des 2026',
+      pair: 'GBPUSD',
+      position: 'Buy',
+      method: 'Pullback',
+      riskPercent: 1,
+      outcome: 'BE',
+      pnlIdr: 0,
+      note: '',
+      createdAt: '2026-12-21T11:00:00Z',
+    },
+    {
+      id: 't4',
+      dateKey: yesterday,
+      session: 'Asia',
+      dateLabel: '20 Des 2026',
+      pair: 'USDJPY',
+      position: 'Buy',
+      method: 'Breakout',
+      riskPercent: 1,
+      outcome: 'Win',
+      pnlIdr: 99999,
+      note: '',
+      createdAt: '2026-12-20T05:00:00Z',
+    },
+  ];
+
+  const stats = computeTodayPerformance(sampleTrades, today);
+  assert.equal(stats.totalTrades, 3);
+  assert.equal(stats.winCount, 1);
+  assert.equal(stats.lossCount, 1);
+  assert.equal(stats.beCount, 1);
+  assert.equal(stats.netPnLIdr, 30000);
+  assert.equal(stats.winRatePct, 33.3);
+
+  const empty = computeTodayPerformance(sampleTrades, '2026-12-25');
+  assert.equal(empty.totalTrades, 0);
+  assert.equal(empty.netPnLIdr, 0);
+  assert.equal(empty.winRatePct, 0);
 });

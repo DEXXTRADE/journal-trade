@@ -128,6 +128,60 @@ export interface DashboardSummary {
   circuitBreaker: CircuitBreakerStatus;
 }
 
+export interface FinancialGoal {
+  id: string;
+  title: string;
+  targetAmountIdr: number;
+  note: string;
+  hasPhoto?: boolean;
+  photoThumb?: string;
+  createdAt: string;
+}
+
+export interface GoalProgress {
+  progressPct: number;
+  remainingPct: number;
+  remainingIdr: number;
+  surplusIdr: number;
+  isAchieved: boolean;
+}
+
+export type NoteMood =
+  | 'Disiplin'
+  | 'Tenang'
+  | 'Percaya Diri'
+  | 'Ragu'
+  | 'Emosi'
+  | 'Netral';
+
+export interface DailyNote {
+  id: string;
+  dateKey: string;
+  dateLabel: string;
+  title: string;
+  content: string;
+  mood: NoteMood;
+  createdAt: string;
+}
+
+export interface TodayPerformance {
+  dateKey: string;
+  dateLabel: string;
+  totalTrades: number;
+  winCount: number;
+  lossCount: number;
+  beCount: number;
+  netPnLIdr: number;
+  winRatePct: number;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  timestamp: string;
+}
+
 export interface JournalState {
   journalName: string;
   initialCapitalIdr: number;

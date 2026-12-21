@@ -199,6 +199,147 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidFinancialGoal(data, journalId) {
+      return data.keys().hasAll([
+          'journalId',
+          'title',
+          'targetAmountIdr',
+          'note',
+          'clientCreatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'journalId',
+          'title',
+          'targetAmountIdr',
+          'note',
+          'hasPhoto',
+          'photoThumb',
+          'clientCreatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.journalId is string
+        && data.journalId == journalId
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 60
+        && (data.targetAmountIdr is int || data.targetAmountIdr is float)
+        && data.targetAmountIdr > 0
+        && data.targetAmountIdr <= 1000000000000
+        && data.note is string
+        && data.note.size() <= 300
+        && (!('hasPhoto' in data) || data.hasPhoto is bool)
+        && (!('photoThumb' in data) || (data.photoThumb is string && data.photoThumb.size() <= 24000 && (data.photoThumb == '' || isImageDataUrl(data.photoThumb))))
+        && data.clientCreatedAt is string
+        && data.clientCreatedAt.size() >= 1
+        && data.clientCreatedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGoalPhoto(data, journalId, goalId) {
+      return data.keys().hasAll([
+          'journalId',
+          'goalId',
+          'mimeType',
+          'imageDataUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'journalId',
+          'goalId',
+          'mimeType',
+          'imageDataUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.journalId is string
+        && data.journalId == journalId
+        && data.goalId is string
+        && data.goalId == goalId
+        && data.mimeType is string
+        && data.mimeType in ['image/webp', 'image/jpeg', 'image/png']
+        && isImageDataUrl(data.imageDataUrl)
+        && data.imageDataUrl.size() <= 450000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyNote(data, journalId) {
+      return data.keys().hasAll([
+          'journalId',
+          'dateKey',
+          'dateLabel',
+          'title',
+          'content',
+          'mood',
+          'clientCreatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'journalId',
+          'dateKey',
+          'dateLabel',
+          'title',
+          'content',
+          'mood',
+          'clientCreatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.journalId is string
+        && data.journalId == journalId
+        && isValidDateKey(data.dateKey)
+        && data.dateLabel is string
+        && data.dateLabel.size() >= 1
+        && data.dateLabel.size() <= 30
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && data.content is string
+        && data.content.size() >= 1
+        && data.content.size() <= 3000
+        && data.mood is string
+        && data.mood in ['Disiplin', 'Tenang', 'Percaya Diri', 'Ragu', 'Emosi', 'Netral']
+        && data.clientCreatedAt is string
+        && data.clientCreatedAt.size() >= 1
+        && data.clientCreatedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiMessage(data, journalId) {
+      return data.keys().hasAll([
+          'journalId',
+          'role',
+          'text',
+          'clientCreatedAt',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'journalId',
+          'role',
+          'text',
+          'clientCreatedAt',
+          'createdAt'
+        ])
+        && data.journalId is string
+        && data.journalId == journalId
+        && data.role is string
+        && data.role in ['user', 'model']
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 6000
+        && data.clientCreatedAt is string
+        && data.clientCreatedAt.size() >= 1
+        && data.clientCreatedAt.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
     match /journals/{journalId} {
       allow get: if isMainJournal(journalId) && isValidId(journalId);
       allow list: if false;
@@ -285,6 +426,92 @@ service cloud.firestore {
           && parentJournalExists(journalId);
         allow update: if false;
         allow delete: if isMainJournal(journalId) && isValidId(journalId) && isValidId(cashflowId)
+          && existing().journalId == journalId;
+      }
+
+      match /goals/{goalId} {
+        allow get: if isMainJournal(journalId) && isValidId(journalId) && isValidId(goalId);
+        allow list: if isMainJournal(journalId) && existing().journalId == journalId;
+        allow create: if isMainJournal(journalId) && isValidId(journalId) && isValidId(goalId)
+          && isValidFinancialGoal(incoming(), journalId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentJournalExists(journalId);
+        allow update: if isMainJournal(journalId) && isValidId(journalId) && isValidId(goalId)
+          && isValidFinancialGoal(incoming(), journalId)
+          && incoming().journalId == existing().journalId
+          && incoming().createdAt == existing().createdAt
+          && incoming().clientCreatedAt == existing().clientCreatedAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['hasPhoto', 'photoThumb', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'targetAmountIdr',
+              'note',
+              'hasPhoto',
+              'photoThumb',
+              'updatedAt'
+            ])
+          );
+        allow delete: if isMainJournal(journalId) && isValidId(journalId) && isValidId(goalId)
+          && existing().journalId == journalId;
+      }
+
+      match /goalPhotos/{goalId} {
+        allow get: if isMainJournal(journalId) && isValidId(journalId) && isValidId(goalId);
+        allow list: if false;
+        allow create: if isMainJournal(journalId) && isValidId(journalId) && isValidId(goalId)
+          && isValidGoalPhoto(incoming(), journalId, goalId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentJournalExists(journalId);
+        allow update: if isMainJournal(journalId) && isValidId(journalId) && isValidId(goalId)
+          && isValidGoalPhoto(incoming(), journalId, goalId)
+          && incoming().journalId == existing().journalId
+          && incoming().goalId == existing().goalId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['mimeType', 'imageDataUrl', 'updatedAt']);
+        allow delete: if isMainJournal(journalId) && isValidId(journalId) && isValidId(goalId)
+          && existing().journalId == journalId;
+      }
+
+      match /notes/{noteId} {
+        allow get: if isMainJournal(journalId) && isValidId(journalId) && isValidId(noteId);
+        allow list: if isMainJournal(journalId) && existing().journalId == journalId;
+        allow create: if isMainJournal(journalId) && isValidId(journalId) && isValidId(noteId)
+          && isValidDailyNote(incoming(), journalId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentJournalExists(journalId);
+        allow update: if isMainJournal(journalId) && isValidId(journalId) && isValidId(noteId)
+          && isValidDailyNote(incoming(), journalId)
+          && incoming().journalId == existing().journalId
+          && incoming().createdAt == existing().createdAt
+          && incoming().clientCreatedAt == existing().clientCreatedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'dateKey',
+            'dateLabel',
+            'title',
+            'content',
+            'mood',
+            'updatedAt'
+          ]);
+        allow delete: if isMainJournal(journalId) && isValidId(journalId) && isValidId(noteId)
+          && existing().journalId == journalId;
+      }
+
+      match /aiMessages/{messageId} {
+        allow get: if isMainJournal(journalId) && isValidId(journalId) && isValidId(messageId);
+        allow list: if isMainJournal(journalId) && existing().journalId == journalId;
+        allow create: if isMainJournal(journalId) && isValidId(journalId) && isValidId(messageId)
+          && isValidAiMessage(incoming(), journalId)
+          && incoming().createdAt == request.time
+          && parentJournalExists(journalId);
+        allow update: if false;
+        allow delete: if isMainJournal(journalId) && isValidId(journalId) && isValidId(messageId)
           && existing().journalId == journalId;
       }
     }
