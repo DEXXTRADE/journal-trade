@@ -35,12 +35,15 @@ import {
   updateInitialCapitalInDb,
   updateJournalNameInDb,
   updateThemeInDb,
+  updateTradeInDb,
   updateUsdToIdrRateInDb,
   type ScreenshotPayload,
+  type TradeScreenshotAction,
 } from './services/firestoreJournal';
 import { AddTradeModal } from './components/AddTradeModal';
 import { CapitalModal } from './components/CapitalModal';
 import { CircuitBreakerBanner } from './components/CircuitBreakerBanner';
+import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { DateRangeBar } from './components/DateRangeBar';
 import { EquityCurveChart } from './components/EquityCurveChart';
 import { JournalLogTable } from './components/JournalLogTable';
@@ -115,6 +118,9 @@ export default function App() {
 
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [isAddTradeOpen, setIsAddTradeOpen] = useState(false);
+  const [editingTrade, setEditingTrade] = useState<ComputedTradeRow | null>(null);
+  const [deleteTargetTrade, setDeleteTargetTrade] = useState<ComputedTradeRow | null>(null);
+  const [isDeletingTrade, setIsDeletingTrade] = useState(false);
   const [isCapitalOpen, setIsCapitalOpen] = useState(false);
 
   const [isImportingAi, setIsImportingAi] = useState(false);
@@ -416,17 +422,61 @@ export default function App() {
     });
   };
 
-  const handleDeleteTrade = async (id: string, hasScreenshot = false) => {
-    try {
-      await deleteTradeInDb(id, hasScreenshot);
+  const handleOpenAddTrade = () => {
+    setEditingTrade(null);
+    setIsAddTradeOpen(true);
+  };
+
+  const handleOpenEditTrade = (row: ComputedTradeRow) => {
+    setEditingTrade(row);
+    setIsAddTradeOpen(true);
+  };
+
+  const handleCloseTradeModal = () => {
+    setIsAddTradeOpen(false);
+    setEditingTrade(null);
+  };
+
+  const handleSubmitEditTrade = async (
+    tradeId: string,
+    tradeData: Omit<TradeEntry, 'id' | 'createdAt'>,
+    screenshotAction: TradeScreenshotAction
+  ) => {
+    await updateTradeInDb(tradeId, tradeData, screenshotAction);
+    if (screenshotAction.mode === 'replace') {
+      setScreenshotCache((prev) => ({
+        ...prev,
+        [tradeId]: screenshotAction.screenshot.fullDataUrl,
+      }));
+    } else if (screenshotAction.mode === 'remove') {
       setScreenshotCache((prev) => {
-        if (!(id in prev)) return prev;
+        if (!(tradeId in prev)) return prev;
         const next = { ...prev };
-        delete next[id];
+        delete next[tradeId];
         return next;
       });
+    }
+  };
+
+  const handleConfirmDeleteTrade = async (trade: ComputedTradeRow) => {
+    if (isDeletingTrade) return;
+    setIsDeletingTrade(true);
+    try {
+      await deleteTradeInDb(trade.id, Boolean(trade.hasScreenshot));
+      setScreenshotCache((prev) => {
+        if (!(trade.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[trade.id];
+        return next;
+      });
+      if (activeScreenshotTradeId === trade.id) {
+        setActiveScreenshotTradeId(null);
+      }
+      setDeleteTargetTrade(null);
     } catch (err) {
       setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setIsDeletingTrade(false);
     }
   };
 
@@ -857,7 +907,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setIsAddTradeOpen(true)}
+              onClick={handleOpenAddTrade}
               className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1101,8 +1151,9 @@ export default function App() {
                     displayCurrency={displayCurrency}
                     usdToIdrRate={usdToIdrRate}
                     onMethodFilterChange={setMethodFilter}
-                    onDeleteTrade={handleDeleteTrade}
-                    onOpenAddModal={() => setIsAddTradeOpen(true)}
+                    onEditTrade={handleOpenEditTrade}
+                    onRequestDeleteTrade={setDeleteTargetTrade}
+                    onOpenAddModal={handleOpenAddTrade}
                     onOpenScreenshot={handleOpenScreenshot}
                     onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
                   />
@@ -1127,8 +1178,9 @@ export default function App() {
                     displayCurrency={displayCurrency}
                     usdToIdrRate={usdToIdrRate}
                     onMethodFilterChange={setMethodFilter}
-                    onDeleteTrade={handleDeleteTrade}
-                    onOpenAddModal={() => setIsAddTradeOpen(true)}
+                    onEditTrade={handleOpenEditTrade}
+                    onRequestDeleteTrade={setDeleteTargetTrade}
+                    onOpenAddModal={handleOpenAddTrade}
                     onOpenScreenshot={handleOpenScreenshot}
                     onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
                   />
@@ -1143,8 +1195,9 @@ export default function App() {
                   displayCurrency={displayCurrency}
                   usdToIdrRate={usdToIdrRate}
                   onMethodFilterChange={setMethodFilter}
-                  onDeleteTrade={handleDeleteTrade}
-                  onOpenAddModal={() => setIsAddTradeOpen(true)}
+                  onEditTrade={handleOpenEditTrade}
+                  onRequestDeleteTrade={setDeleteTargetTrade}
+                  onOpenAddModal={handleOpenAddTrade}
                   onOpenScreenshot={handleOpenScreenshot}
                   onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
                 />
@@ -1156,14 +1209,25 @@ export default function App() {
 
       <AddTradeModal
         isOpen={isAddTradeOpen}
-        onClose={() => setIsAddTradeOpen(false)}
+        onClose={handleCloseTradeModal}
         displayCurrency={displayCurrency}
         usdToIdrRate={usdToIdrRate}
+        editingTrade={editingTrade}
         onSubmitManualTrade={handleAddManualTrade}
+        onSubmitEditTrade={handleSubmitEditTrade}
         onSubmitAiImport={handleAiImport}
         isImportingAi={isImportingAi}
         aiError={aiError}
         onClearAiError={() => setAiError(null)}
+      />
+
+      <ConfirmDeleteModal
+        trade={deleteTargetTrade}
+        displayCurrency={displayCurrency}
+        usdToIdrRate={usdToIdrRate}
+        isDeleting={isDeletingTrade}
+        onCancel={() => setDeleteTargetTrade(null)}
+        onConfirm={handleConfirmDeleteTrade}
       />
 
       <CapitalModal

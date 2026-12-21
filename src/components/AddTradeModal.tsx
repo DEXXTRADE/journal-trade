@@ -7,8 +7,9 @@ import {
   type DragEvent,
   type FormEvent,
 } from 'react';
-import { ImagePlus, Loader2, Plus, Send, X } from 'lucide-react';
+import { ImagePlus, Loader2, Plus, Save, Send, X } from 'lucide-react';
 import type {
+  ComputedTradeRow,
   DisplayCurrency,
   TradeDirection,
   TradeEntry,
@@ -26,22 +27,32 @@ import {
   getCurrencyShortLabel,
   getCurrencyUnitLabel,
   getLocalDateKey,
+  idrToCurrency,
 } from '../utils/tradingEngine';
 import {
   compressTradeScreenshot,
   type CompressedScreenshot,
 } from '../utils/imageCompressor';
-import type { ScreenshotPayload } from '../services/firestoreJournal';
+import type {
+  ScreenshotPayload,
+  TradeScreenshotAction,
+} from '../services/firestoreJournal';
 
 interface AddTradeModalProps {
   isOpen: boolean;
   onClose: () => void;
   displayCurrency: DisplayCurrency;
   usdToIdrRate: number;
+  editingTrade?: ComputedTradeRow | null;
   onSubmitManualTrade: (
     trade: Omit<TradeEntry, 'id' | 'createdAt'>,
     screenshot?: ScreenshotPayload
   ) => void;
+  onSubmitEditTrade?: (
+    tradeId: string,
+    trade: Omit<TradeEntry, 'id' | 'createdAt'>,
+    screenshotAction: TradeScreenshotAction
+  ) => Promise<void>;
   onSubmitAiImport: (payload: {
     rawText: string;
     imageBase64?: string;
@@ -61,20 +72,31 @@ function formatKb(dataUrl: string): string {
   return `${Math.round(approxBytes / 1024)} KB`;
 }
 
+function formatPnlForInput(pnlIdr: number, currency: DisplayCurrency, rate: number): string {
+  const absIdr = Math.abs(pnlIdr);
+  if (absIdr === 0) return '';
+  if (currency === 'IDR') return String(Math.round(absIdr));
+  const converted = idrToCurrency(absIdr, currency, rate);
+  return String(Number(converted.toFixed(2)));
+}
+
 export function AddTradeModal({
   isOpen,
   onClose,
   displayCurrency,
   usdToIdrRate,
+  editingTrade = null,
   onSubmitManualTrade,
+  onSubmitEditTrade,
   onSubmitAiImport,
   isImportingAi,
   aiError,
   onClearAiError,
 }: AddTradeModalProps) {
+  const isEditing = Boolean(editingTrade);
   const [activeTab, setActiveTab] = useState<ModalTab>('manual');
 
-  // Manual state
+  // Manual / Edit state
   const [dateKey, setDateKey] = useState(() => getLocalDateKey());
   const [session, setSession] = useState<TradingSession>('London');
   const [pair, setPair] = useState('XAUUSD');
@@ -86,10 +108,13 @@ export function AddTradeModal({
   const [pnlAmount, setPnlAmount] = useState('');
   const [note, setNote] = useState('');
   const [manualError, setManualError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
-  // Manual screenshot state
+  // Manual / Edit screenshot state
   const [manualShot, setManualShot] = useState<CompressedScreenshot | null>(null);
   const [manualShotName, setManualShotName] = useState<string | null>(null);
+  const [existingThumbUrl, setExistingThumbUrl] = useState<string | null>(null);
+  const [removeExistingShot, setRemoveExistingShot] = useState(false);
   const [isCompressingManual, setIsCompressingManual] = useState(false);
   const [isDraggingManual, setIsDraggingManual] = useState(false);
   const manualFileInputRef = useRef<HTMLInputElement>(null);
@@ -104,10 +129,56 @@ export function AddTradeModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      setInputCurrency(displayCurrency);
+    if (!isOpen) return;
+
+    setManualError(null);
+    setActiveTab('manual');
+    setInputCurrency(displayCurrency);
+    setManualShot(null);
+    setManualShotName(null);
+    setRemoveExistingShot(false);
+    setIsSavingEdit(false);
+    if (manualFileInputRef.current) manualFileInputRef.current.value = '';
+
+    if (editingTrade) {
+      setDateKey(editingTrade.dateKey);
+      setSession(editingTrade.session);
+      setPair(editingTrade.pair);
+      setPosition(editingTrade.position);
+      setMethod(editingTrade.method);
+      setRiskPercent(String(editingTrade.riskPercent));
+      setOutcome(editingTrade.outcome);
+      setPnlAmount(formatPnlForInput(editingTrade.pnlIdr, displayCurrency, usdToIdrRate));
+      setNote(editingTrade.note || '');
+      setExistingThumbUrl(
+        editingTrade.hasScreenshot && editingTrade.screenshotThumb
+          ? editingTrade.screenshotThumb
+          : null
+      );
+    } else {
+      setDateKey(getLocalDateKey());
+      setSession('London');
+      setPair('XAUUSD');
+      setPosition('Buy');
+      setMethod('');
+      setRiskPercent('1.5');
+      setOutcome('Win');
+      setPnlAmount('');
+      setNote('');
+      setExistingThumbUrl(null);
     }
-  }, [isOpen, displayCurrency]);
+  }, [isOpen, editingTrade, displayCurrency, usdToIdrRate]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSavingEdit && !isImportingAi) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isSavingEdit, isImportingAi, onClose]);
 
   if (!isOpen) return null;
 
@@ -121,6 +192,16 @@ export function AddTradeModal({
           usdToIdrRate
         );
 
+  const handleSwitchInputCurrency = (nextCurrency: DisplayCurrency) => {
+    if (nextCurrency === inputCurrency) return;
+    const num = Number(pnlAmount);
+    if (outcome !== 'BE' && pnlAmount.trim() !== '' && Number.isFinite(num) && num > 0) {
+      const idrVal = currencyToIdr(num, inputCurrency, usdToIdrRate);
+      setPnlAmount(formatPnlForInput(idrVal, nextCurrency, usdToIdrRate));
+    }
+    setInputCurrency(nextCurrency);
+  };
+
   const processManualImage = async (file: File | Blob, label?: string) => {
     setManualError(null);
     setIsCompressingManual(true);
@@ -128,6 +209,7 @@ export function AddTradeModal({
       const compressed = await compressTradeScreenshot(file);
       setManualShot(compressed);
       setManualShotName(label || (file instanceof File ? file.name : 'screenshot-paste.png'));
+      setRemoveExistingShot(false);
     } catch (err) {
       setManualError(err instanceof Error ? err.message : 'Gagal memproses foto.');
     } finally {
@@ -144,6 +226,9 @@ export function AddTradeModal({
   const clearManualShot = () => {
     setManualShot(null);
     setManualShotName(null);
+    if (existingThumbUrl) {
+      setRemoveExistingShot(true);
+    }
     if (manualFileInputRef.current) manualFileInputRef.current.value = '';
   };
 
@@ -184,7 +269,7 @@ export function AddTradeModal({
         if (file) {
           e.preventDefault();
           const label = `screenshot-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.png`;
-          if (activeTab === 'manual') {
+          if (activeTab === 'manual' || isEditing) {
             void processManualImage(file, label);
           } else {
             void processImportImage(file, label);
@@ -205,7 +290,7 @@ export function AddTradeModal({
     else void processImportImage(file, file.name);
   };
 
-  const handleManualSubmit = (e: FormEvent) => {
+  const handleManualSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const cleanPair = pair.trim().toUpperCase();
     const finalMethod = method.trim();
@@ -243,6 +328,48 @@ export function AddTradeModal({
             usdToIdrRate
           );
 
+    const payload: Omit<TradeEntry, 'id' | 'createdAt'> = {
+      dateKey,
+      session,
+      dateLabel: formatShortDateLabel(dateKey),
+      pair: cleanPair,
+      position,
+      method: finalMethod,
+      riskPercent: Number(parsedRisk.toFixed(2)),
+      outcome,
+      pnlIdr: convertedIdr,
+      note: note.trim(),
+    };
+
+    if (editingTrade && onSubmitEditTrade) {
+      let screenshotAction: TradeScreenshotAction = { mode: 'keep' };
+      if (manualShot) {
+        screenshotAction = {
+          mode: 'replace',
+          screenshot: {
+            mimeType: manualShot.mimeType,
+            fullDataUrl: manualShot.fullDataUrl,
+            thumbDataUrl: manualShot.thumbDataUrl,
+          },
+        };
+      } else if (removeExistingShot && existingThumbUrl) {
+        screenshotAction = { mode: 'remove' };
+      }
+
+      setIsSavingEdit(true);
+      try {
+        await onSubmitEditTrade(editingTrade.id, payload, screenshotAction);
+        onClose();
+      } catch (err) {
+        setManualError(
+          err instanceof Error ? err.message : 'Gagal menyimpan perubahan trade.'
+        );
+      } finally {
+        setIsSavingEdit(false);
+      }
+      return;
+    }
+
     const screenshotPayload: ScreenshotPayload | undefined = manualShot
       ? {
           mimeType: manualShot.mimeType,
@@ -251,21 +378,7 @@ export function AddTradeModal({
         }
       : undefined;
 
-    onSubmitManualTrade(
-      {
-        dateKey,
-        session,
-        dateLabel: formatShortDateLabel(dateKey),
-        pair: cleanPair,
-        position,
-        method: finalMethod,
-        riskPercent: Number(parsedRisk.toFixed(2)),
-        outcome,
-        pnlIdr: convertedIdr,
-        note: note.trim(),
-      },
-      screenshotPayload
-    );
+    onSubmitManualTrade(payload, screenshotPayload);
 
     setMethod('');
     setPnlAmount('');
@@ -321,6 +434,8 @@ export function AddTradeModal({
       ? 'Contoh: 10000'
       : 'Contoh: 25000';
 
+  const shownExistingThumb = !manualShot && !removeExistingShot ? existingThumbUrl : null;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 dark:bg-black/75 p-4"
@@ -333,56 +448,61 @@ export function AddTradeModal({
         <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
           <div>
             <h2 id="modal-add-trade-title" className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              Catat Trade Baru
+              {isEditing && editingTrade ? `Edit Trade #${editingTrade.no} (${editingTrade.pair})` : 'Catat Trade Baru'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Masukkan detail transaksi, nominal (IDR / USD / Cent), dan foto screenshot chart.
+              {isEditing
+                ? 'Perbarui detail transaksi, nominal, catatan, atau foto screenshot trade ini.'
+                : 'Masukkan detail transaksi, nominal (IDR / USD / Cent), dan foto screenshot chart.'}
             </p>
           </div>
           <button
             type="button"
+            disabled={isSavingEdit}
             onClick={onClose}
-            aria-label="Tutup dialog catat trade"
-            className="p-2 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+            aria-label={isEditing ? 'Tutup dialog edit trade' : 'Tutup dialog catat trade'}
+            className="p-2 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div
-          className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/90 rounded-lg w-fit"
-          role="tablist"
-          aria-label="Metode pencatatan"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'manual'}
-            onClick={() => setActiveTab('manual')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'manual'
-                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
+        {!isEditing && (
+          <div
+            className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/90 rounded-lg w-fit"
+            role="tablist"
+            aria-label="Metode pencatatan"
           >
-            Form Jurnal
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'import'}
-            onClick={() => setActiveTab('import')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'import'
-                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            Impor Catatan / Screenshot
-          </button>
-        </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'manual'}
+              onClick={() => setActiveTab('manual')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'manual'
+                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Form Jurnal
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'import'}
+              onClick={() => setActiveTab('import')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'import'
+                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Impor Catatan / Screenshot
+            </button>
+          </div>
+        )}
 
-        {activeTab === 'manual' ? (
+        {activeTab === 'manual' || isEditing ? (
           <form onSubmit={handleManualSubmit} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -509,7 +629,7 @@ export function AddTradeModal({
                       <button
                         key={cur}
                         type="button"
-                        onClick={() => setInputCurrency(cur)}
+                        onClick={() => handleSwitchInputCurrency(cur)}
                         className={`px-2 py-0.5 text-[11px] font-semibold rounded transition-colors ${
                           inputCurrency === cur
                             ? 'bg-white dark:bg-slate-950 text-teal-700 dark:text-teal-400 shadow-sm'
@@ -560,7 +680,7 @@ export function AddTradeModal({
               />
             </div>
 
-            {/* Screenshot Upload Zone for Manual Trade */}
+            {/* Screenshot Upload Zone for Manual / Edit Trade */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -606,7 +726,7 @@ export function AddTradeModal({
                     />
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
-                        {manualShotName || 'Screenshot terlampir'}
+                        {manualShotName || 'Screenshot baru terlampir'}
                       </p>
                       <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
                         Ukuran simpan: {formatKb(manualShot.fullDataUrl)} · Thumbnail siap ditampilkan di riwayat
@@ -628,19 +748,61 @@ export function AddTradeModal({
                       </div>
                     </div>
                   </div>
+                ) : shownExistingThumb ? (
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={shownExistingThumb}
+                      alt="Screenshot trade saat ini"
+                      className="w-24 h-16 rounded-md border border-slate-200 dark:border-slate-700 object-cover bg-slate-900 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                        Foto screenshot saat ini
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Biarkan seperti ini atau pilih foto baru untuk mengganti.
+                      </p>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <label
+                          htmlFor="manual-screenshot-upload"
+                          className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          Ganti foto
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setRemoveExistingShot(true)}
+                          className="text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline"
+                        >
+                          Hapus foto
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 ) : (
-                  <label
-                    htmlFor="manual-screenshot-upload"
-                    className="flex flex-col sm:flex-row items-center justify-center gap-2.5 py-2.5 cursor-pointer text-xs text-slate-600 dark:text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 transition-colors"
-                  >
-                    <ImagePlus className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
-                    <span>
-                      <strong className="font-semibold text-slate-800 dark:text-slate-200">
-                        Klik untuk pilih foto screenshot
-                      </strong>{' '}
-                      atau tempel (Ctrl+V) langsung di sini
-                    </span>
-                  </label>
+                  <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 py-2.5">
+                    <label
+                      htmlFor="manual-screenshot-upload"
+                      className="flex items-center gap-2.5 cursor-pointer text-xs text-slate-600 dark:text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 transition-colors"
+                    >
+                      <ImagePlus className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
+                      <span>
+                        <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                          Klik untuk pilih foto screenshot
+                        </strong>{' '}
+                        atau tempel (Ctrl+V) langsung di sini
+                      </span>
+                    </label>
+                    {removeExistingShot && existingThumbUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setRemoveExistingShot(false)}
+                        className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline"
+                      >
+                        Batalkan hapus foto
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -657,18 +819,33 @@ export function AddTradeModal({
             <div className="flex justify-end gap-2.5 pt-2">
               <button
                 type="button"
+                disabled={isSavingEdit}
                 onClick={onClose}
-                className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                disabled={isCompressingManual}
+                disabled={isCompressingManual || isSavingEdit}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                Simpan Trade
+                {isSavingEdit ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    Menyimpan...
+                  </>
+                ) : isEditing ? (
+                  <>
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    Simpan Perubahan
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    Simpan Trade
+                  </>
+                )}
               </button>
             </div>
           </form>

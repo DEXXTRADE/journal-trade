@@ -25,6 +25,8 @@ test('firestore.rules enforces blueprint length limits, theme enum, strict keys,
   assert.match(rules, /data\.imageDataUrl\.size\(\)\s*<=\s*450000/);
   assert.match(rules, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rules, /incoming\(\)\.updatedAt == request\.time/);
+  assert.match(rules, /incoming\(\)\.clientCreatedAt == existing\(\)\.clientCreatedAt/);
+  assert.match(rules, /'pnlIdr'/);
   assert.match(rules, /hasOnly\(/);
   assert.match(rules, /existing\(\)\.journalId == journalId/);
 });

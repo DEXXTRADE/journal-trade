@@ -235,7 +235,24 @@ service cloud.firestore {
           && isValidTradeEntry(incoming(), journalId)
           && incoming().journalId == existing().journalId
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['hasScreenshot', 'screenshotThumb']);
+          && incoming().clientCreatedAt == existing().clientCreatedAt
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['hasScreenshot', 'screenshotThumb'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'dateKey',
+              'session',
+              'dateLabel',
+              'pair',
+              'position',
+              'method',
+              'riskPercent',
+              'outcome',
+              'pnlIdr',
+              'note',
+              'hasScreenshot',
+              'screenshotThumb'
+            ])
+          );
         allow delete: if isMainJournal(journalId) && isValidId(journalId) && isValidId(tradeId)
           && existing().journalId == journalId;
       }

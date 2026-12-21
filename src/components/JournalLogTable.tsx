@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { Download, ImagePlus, Loader2, Plus, Search, Trash2 } from 'lucide-react';
+import { Download, ImagePlus, Loader2, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import type { ComputedTradeRow, DisplayCurrency, TradeOutcome } from '../types/journal';
 import {
   formatMoney,
@@ -16,7 +16,8 @@ interface JournalLogTableProps {
   displayCurrency: DisplayCurrency;
   usdToIdrRate: number;
   onMethodFilterChange: (method: string) => void;
-  onDeleteTrade: (id: string, hasScreenshot?: boolean) => void;
+  onEditTrade: (row: ComputedTradeRow) => void;
+  onRequestDeleteTrade: (row: ComputedTradeRow) => void;
   onOpenAddModal: () => void;
   onOpenScreenshot: (row: ComputedTradeRow) => void;
   onQuickAttachScreenshot: (tradeId: string, screenshot: ScreenshotPayload) => Promise<void>;
@@ -31,7 +32,8 @@ export function JournalLogTable({
   displayCurrency,
   usdToIdrRate,
   onMethodFilterChange,
-  onDeleteTrade,
+  onEditTrade,
+  onRequestDeleteTrade,
   onOpenAddModal,
   onOpenScreenshot,
   onQuickAttachScreenshot,
@@ -382,14 +384,26 @@ export function JournalLogTable({
                       {row.note || '—'}
                     </td>
                     <td className="py-3 pl-2 text-right align-middle whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => onDeleteTrade(row.id, row.hasScreenshot)}
-                        aria-label={`Hapus trade #${row.no} ${row.pair}`}
-                        className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-md transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onEditTrade(row)}
+                          aria-label={`Edit trade #${row.no} ${row.pair}`}
+                          title="Edit trade"
+                          className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/60 rounded-md transition-colors"
+                        >
+                          <Pencil className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteTrade(row)}
+                          aria-label={`Hapus trade #${row.no} ${row.pair}`}
+                          title="Hapus trade"
+                          className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 rounded-md transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );

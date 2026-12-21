@@ -518,6 +518,109 @@ export async function attachTradeScreenshotInDb(
   }
 }
 
+export type TradeScreenshotAction =
+  | { mode: 'keep' }
+  | { mode: 'replace'; screenshot: ScreenshotPayload }
+  | { mode: 'remove' };
+
+export async function updateTradeInDb(
+  tradeId: string,
+  trade: Omit<TradeEntry, 'id' | 'createdAt'>,
+  screenshotAction: TradeScreenshotAction = { mode: 'keep' }
+): Promise<void> {
+  const path = `journals/${MAIN_JOURNAL_ID}/trades/${tradeId}`;
+  const dateKey = sanitizeDateKey(trade.dateKey);
+  const dateLabel = clampString(
+    trade.dateLabel || formatShortDateLabel(dateKey),
+    BLUEPRINT_LIMITS.DATE_LABEL_MAX
+  );
+  const pair = clampString(trade.pair.toUpperCase() || 'EURUSD', BLUEPRINT_LIMITS.PAIR_MAX);
+  const method = clampString(trade.method || 'Setup Umum', BLUEPRINT_LIMITS.METHOD_MAX);
+  const note = clampString(trade.note || '', BLUEPRINT_LIMITS.NOTE_MAX);
+  const riskPercent = Math.max(0.1, Math.min(100, Number(trade.riskPercent) || 1));
+  const rawSigned = normalizeTradePnl(trade.outcome, trade.pnlIdr);
+  const pnlIdr = Math.max(
+    -BLUEPRINT_LIMITS.MAX_AMOUNT_IDR,
+    Math.min(BLUEPRINT_LIMITS.MAX_AMOUNT_IDR, rawSigned)
+  );
+
+  const tradeUpdate: Record<string, unknown> = {
+    dateKey,
+    session: trade.session,
+    dateLabel,
+    pair,
+    position: trade.position,
+    method,
+    riskPercent,
+    outcome: trade.outcome,
+    pnlIdr,
+    note,
+  };
+
+  try {
+    const tradeRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
+    const shotRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId);
+
+    if (screenshotAction.mode === 'keep') {
+      await updateDoc(tradeRef, tradeUpdate);
+      return;
+    }
+
+    if (screenshotAction.mode === 'replace') {
+      const { screenshot } = screenshotAction;
+      if (
+        !isValidImageUrl(screenshot.fullDataUrl) ||
+        screenshot.fullDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX ||
+        !isValidImageUrl(screenshot.thumbDataUrl) ||
+        screenshot.thumbDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX
+      ) {
+        throw new Error('Data screenshot tidak valid atau melebihi batas ukuran.');
+      }
+
+      const existingShot = await getDoc(shotRef);
+      const batch = writeBatch(db);
+      if (existingShot.exists()) {
+        batch.update(shotRef, {
+          mimeType: screenshot.mimeType,
+          imageDataUrl: screenshot.fullDataUrl,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(shotRef, {
+          journalId: MAIN_JOURNAL_ID,
+          tradeId,
+          mimeType: screenshot.mimeType,
+          imageDataUrl: screenshot.fullDataUrl,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.update(tradeRef, {
+        ...tradeUpdate,
+        hasScreenshot: true,
+        screenshotThumb: screenshot.thumbDataUrl,
+      });
+      await batch.commit();
+      return;
+    }
+
+    // screenshotAction.mode === 'remove'
+    const existingShot = await getDoc(shotRef);
+    const batch = writeBatch(db);
+    if (existingShot.exists()) {
+      batch.delete(shotRef);
+    }
+    batch.update(tradeRef, {
+      ...tradeUpdate,
+      hasScreenshot: false,
+      screenshotThumb: '',
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function removeTradeScreenshotInDb(tradeId: string): Promise<void> {
   const path = `journals/${MAIN_JOURNAL_ID}/screenshots/${tradeId}`;
   try {
