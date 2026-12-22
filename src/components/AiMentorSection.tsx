@@ -214,7 +214,13 @@ export function AiMentorSection({
     setStreamingText('');
     setIsLoading(true);
 
-    if (!skipSavingUserMsg) {
+    const lastSavedMsg = messages[messages.length - 1];
+    const isDuplicateUnanswered =
+      Boolean(lastSavedMsg) &&
+      lastSavedMsg.role === 'user' &&
+      lastSavedMsg.text.trim() === question;
+
+    if (!skipSavingUserMsg && !isDuplicateUnanswered) {
       setOptimisticUserText(question);
       try {
         await onSaveMessage('user', question);
@@ -229,7 +235,7 @@ export function AiMentorSection({
 
     try {
       const priorHistory = messages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
-      if (
+      while (
         priorHistory.length > 0 &&
         priorHistory[priorHistory.length - 1].role === 'user' &&
         priorHistory[priorHistory.length - 1].text.trim() === question
@@ -250,10 +256,18 @@ export function AiMentorSection({
 
       const contentType = response.headers.get('content-type') || '';
 
-      // Handle non-SSE JSON error responses (e.g. missing key 503 or 400)
+      // Handle non-SSE JSON error responses (e.g. missing key 503, 404 on static host, or 400)
       if (!response.ok || contentType.includes('application/json')) {
         const data = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || 'Gagal mendapatkan analisa dari AI.');
+        if (response.status === 404 || response.status === 405) {
+          throw new Error(
+            'Layanan AI (/api/ai-mentor) belum tersedia di alamat website ini. Pastikan project sudah di-push dengan endpoint API & GEMINI_API_KEY diatur di hosting (atau gunakan link AI Studio).'
+          );
+        }
+        throw new Error(
+          data.error ||
+            `Gagal mendapatkan analisa dari AI (HTTP ${response.status}). Silakan coba lagi.`
+        );
       }
 
       if (!response.body) {
