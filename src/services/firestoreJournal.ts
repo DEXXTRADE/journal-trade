@@ -29,7 +29,6 @@ import {
   BLUEPRINT_LIMITS,
   DEFAULT_INITIAL_CAPITAL_IDR,
   DEFAULT_JOURNAL_NAME,
-  DEFAULT_JOURNAL_TRADES,
   DEFAULT_USD_TO_IDR_RATE,
   formatShortDateLabel,
   getLocalDateKey,
@@ -697,83 +696,6 @@ export async function deleteCashflowInDb(cashflowId: string): Promise<void> {
     await deleteDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'cashflows', cashflowId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function clearJournalDataInDb(): Promise<void> {
-  const tradesPath = `journals/${MAIN_JOURNAL_ID}/trades`;
-  const cashflowsPath = `journals/${MAIN_JOURNAL_ID}/cashflows`;
-
-  try {
-    const [tradesSnap, cashflowsSnap] = await Promise.all([
-      getDocs(
-        query(
-          collection(db, 'journals', MAIN_JOURNAL_ID, 'trades'),
-          where('journalId', '==', MAIN_JOURNAL_ID)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, 'journals', MAIN_JOURNAL_ID, 'cashflows'),
-          where('journalId', '==', MAIN_JOURNAL_ID)
-        )
-      ),
-    ]);
-
-    const batch = writeBatch(db);
-    tradesSnap.docs.forEach((d) => {
-      batch.delete(d.ref);
-      if (d.data().hasScreenshot === true) {
-        batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', d.id));
-      }
-    });
-    cashflowsSnap.docs.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${tradesPath} & ${cashflowsPath}`);
-  }
-}
-
-export async function replaceWithDemoDataInDb(): Promise<void> {
-  const path = `journals/${MAIN_JOURNAL_ID}/trades`;
-  try {
-    const [tradesSnap, cashflowsSnap] = await Promise.all([
-      getDocs(
-        query(
-          collection(db, 'journals', MAIN_JOURNAL_ID, 'trades'),
-          where('journalId', '==', MAIN_JOURNAL_ID)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, 'journals', MAIN_JOURNAL_ID, 'cashflows'),
-          where('journalId', '==', MAIN_JOURNAL_ID)
-        )
-      ),
-    ]);
-
-    const batch = writeBatch(db);
-    tradesSnap.docs.forEach((d) => {
-      batch.delete(d.ref);
-      if (d.data().hasScreenshot === true) {
-        batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', d.id));
-      }
-    });
-    cashflowsSnap.docs.forEach((d) => batch.delete(d.ref));
-
-    batch.update(doc(db, 'journals', MAIN_JOURNAL_ID), {
-      initialCapitalIdr: DEFAULT_INITIAL_CAPITAL_IDR,
-      updatedAt: serverTimestamp(),
-    });
-
-    for (const demo of DEFAULT_JOURNAL_TRADES) {
-      const ref = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', demo.id);
-      batch.set(ref, buildTradePayload(demo, demo.createdAt));
-    }
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 

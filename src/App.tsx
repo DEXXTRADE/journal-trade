@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   BarChart3,
   Check,
-  Database,
+  Download,
   LayoutDashboard,
   Layers,
   Menu,
@@ -15,7 +15,6 @@ import {
   Sun,
   Table2,
   Target,
-  Trash,
   Wallet,
   X,
 } from 'lucide-react';
@@ -29,7 +28,6 @@ import {
   attachTradeScreenshotInDb,
   batchAddTradesInDb,
   clearAiMessagesInDb,
-  clearJournalDataInDb,
   deleteCashflowInDb,
   deleteDailyNoteInDb,
   deleteGoalInDb,
@@ -39,7 +37,6 @@ import {
   getTradeScreenshotFromDb,
   removeGoalPhotoInDb,
   removeTradeScreenshotInDb,
-  replaceWithDemoDataInDb,
   subscribeAiMessages,
   subscribeCashflows,
   subscribeDailyNotes,
@@ -154,7 +151,6 @@ export default function App() {
 
   const [isImportingAi, setIsImportingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [isMutatingDb, setIsMutatingDb] = useState(false);
 
   // Screenshot lightbox & cache state
   const [activeScreenshotTradeId, setActiveScreenshotTradeId] = useState<string | null>(null);
@@ -609,32 +605,30 @@ export default function App() {
     }
   };
 
-  const handleLoadDemoData = async () => {
-    if (isMutatingDb) return;
-    setIsMutatingDb(true);
-    try {
-      await replaceWithDemoDataInDb();
-      setMethodFilter('ALL');
-      setDateRange({ startDate: '', endDate: '' });
-    } catch (err) {
-      setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      setIsMutatingDb(false);
-    }
-  };
-
-  const handleClearAllTrades = async () => {
-    if (isMutatingDb) return;
-    setIsMutatingDb(true);
-    try {
-      await clearJournalDataInDb();
-      setMethodFilter('ALL');
-      setDateRange({ startDate: '', endDate: '' });
-    } catch (err) {
-      setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      setIsMutatingDb(false);
-    }
+  const handleDownloadBackupJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      journalName: journalState.journalName,
+      initialCapitalIdr: journalState.initialCapitalIdr,
+      displayCurrency,
+      usdToIdrRate,
+      trades: journalState.trades,
+      cashflows: journalState.cashflows,
+      goals,
+      notes,
+      aiMessages,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `backup-jurnalfx-${getLocalDateKey()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleOpenAddGoal = () => {
@@ -941,26 +935,14 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={isMutatingDb}
-              onClick={handleLoadDemoData}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-medium text-slate-300 hover:text-white bg-slate-900/80 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Database className="w-3.5 h-3.5" aria-hidden="true" />
-              Data Contoh
-            </button>
-            <button
-              type="button"
-              disabled={isMutatingDb}
-              onClick={handleClearAllTrades}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-medium text-slate-400 hover:text-rose-300 bg-slate-900/80 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Trash className="w-3.5 h-3.5" aria-hidden="true" />
-              Kosongkan
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleDownloadBackupJson}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-medium text-teal-300 hover:text-white bg-slate-900/80 hover:bg-slate-800 border border-slate-800/90 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            Unduh Backup JSON
+          </button>
         </div>
       </aside>
 
@@ -1022,30 +1004,17 @@ export default function App() {
                 <Wallet className="w-4 h-4 text-teal-400" aria-hidden="true" />
                 Atur Modal Akun
               </button>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={isMutatingDb}
-                  onClick={() => {
-                    void handleLoadDemoData();
-                    setIsMobileNavOpen(false);
-                  }}
-                  className="flex-1 py-2 text-xs text-slate-300 bg-slate-900 rounded-lg"
-                >
-                  Data Contoh
-                </button>
-                <button
-                  type="button"
-                  disabled={isMutatingDb}
-                  onClick={() => {
-                    void handleClearAllTrades();
-                    setIsMobileNavOpen(false);
-                  }}
-                  className="flex-1 py-2 text-xs text-slate-400 bg-slate-900 rounded-lg"
-                >
-                  Kosongkan
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  handleDownloadBackupJson();
+                  setIsMobileNavOpen(false);
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-teal-300 bg-slate-900 border border-slate-800 rounded-lg"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                Unduh Backup JSON
+              </button>
             </div>
           </aside>
         </div>

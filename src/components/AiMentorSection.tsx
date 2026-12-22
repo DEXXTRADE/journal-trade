@@ -114,6 +114,7 @@ export function AiMentorSection({
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastFailedQuestion, setLastFailedQuestion] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -366,6 +367,7 @@ export function AiMentorSection({
     setStreamingText('');
     try {
       await onClearMessages();
+      setConfirmingClear(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus riwayat chat.');
     } finally {
@@ -410,17 +412,40 @@ export function AiMentorSection({
           </p>
         </div>
 
-        {messages.length > 0 && (
-          <button
-            type="button"
-            disabled={isLoading || isClearing}
-            onClick={() => void handleClearChat()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50"
-          >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            Obrolan Baru
-          </button>
-        )}
+        {messages.length > 0 &&
+          (confirmingClear ? (
+            <div className="inline-flex items-center gap-1.5">
+              <span className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                Hapus semua chat?
+              </span>
+              <button
+                type="button"
+                disabled={isClearing}
+                onClick={() => setConfirmingClear(false)}
+                className="px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isLoading || isClearing}
+                onClick={() => void handleClearChat()}
+                className="px-2.5 py-1.5 text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors disabled:opacity-50"
+              >
+                {isClearing ? 'Menghapus...' : 'Ya, Hapus'}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isLoading || isClearing}
+              onClick={() => setConfirmingClear(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              Obrolan Baru
+            </button>
+          ))}
       </div>
 
       {/* Chat Area */}
