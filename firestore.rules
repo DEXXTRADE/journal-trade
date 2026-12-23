@@ -44,6 +44,9 @@ service cloud.firestore {
           'theme',
           'displayCurrency',
           'usdToIdrRate',
+          'accessLockEnabled',
+          'accessLockSalt',
+          'accessLockHash',
           'createdAt',
           'updatedAt'
         ])
@@ -59,6 +62,9 @@ service cloud.firestore {
         && data.theme in ['light', 'dark']
         && (!('displayCurrency' in data) || (data.displayCurrency is string && data.displayCurrency in ['IDR', 'USD', 'CENT']))
         && (!('usdToIdrRate' in data) || ((data.usdToIdrRate is int || data.usdToIdrRate is float) && data.usdToIdrRate > 0 && data.usdToIdrRate <= 1000000))
+        && (!('accessLockEnabled' in data) || data.accessLockEnabled is bool)
+        && (!('accessLockSalt' in data) || (data.accessLockSalt is string && data.accessLockSalt.size() <= 64 && data.accessLockSalt.matches('^[a-fA-F0-9]*$')))
+        && (!('accessLockHash' in data) || (data.accessLockHash is string && data.accessLockHash.size() <= 128 && data.accessLockHash.matches('^[a-fA-F0-9]*$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -362,6 +368,7 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['journalName', 'initialCapitalIdr', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['journalName', 'initialCapitalIdr', 'theme', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['journalName', 'initialCapitalIdr', 'theme', 'displayCurrency', 'usdToIdrRate', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['accessLockEnabled', 'accessLockSalt', 'accessLockHash', 'updatedAt'])
         );
       allow delete: if false;
 

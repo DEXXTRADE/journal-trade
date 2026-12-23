@@ -44,6 +44,9 @@ export interface JournalSettingsDoc {
   theme: ThemeMode;
   displayCurrency: DisplayCurrency;
   usdToIdrRate: number;
+  accessLockEnabled: boolean;
+  accessLockSalt: string;
+  accessLockHash: string;
 }
 
 export interface ScreenshotPayload {
@@ -172,6 +175,9 @@ export function subscribeJournalSettings(
           theme: 'light',
           displayCurrency: 'IDR',
           usdToIdrRate: DEFAULT_USD_TO_IDR_RATE,
+          accessLockEnabled: false,
+          accessLockSalt: '',
+          accessLockHash: '',
         });
         return;
       }
@@ -190,6 +196,9 @@ export function subscribeJournalSettings(
         usdToIdrRate: sanitizeUsdToIdrRate(
           typeof data.usdToIdrRate === 'number' ? data.usdToIdrRate : undefined
         ),
+        accessLockEnabled: data.accessLockEnabled === true,
+        accessLockSalt: typeof data.accessLockSalt === 'string' ? data.accessLockSalt : '',
+        accessLockHash: typeof data.accessLockHash === 'string' ? data.accessLockHash : '',
       });
     },
     (error) => {
@@ -365,6 +374,41 @@ export async function updateUsdToIdrRateInDb(usdToIdrRate: number): Promise<void
   try {
     await updateDoc(doc(db, 'journals', MAIN_JOURNAL_ID), {
       usdToIdrRate: safeRate,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateAccessLockInDb(
+  enabled: boolean,
+  saltHex: string,
+  hashHex: string
+): Promise<void> {
+  const path = `journals/${MAIN_JOURNAL_ID}`;
+  const cleanSalt = enabled
+    ? saltHex.trim().slice(0, BLUEPRINT_LIMITS.ACCESS_LOCK_SALT_MAX)
+    : '';
+  const cleanHash = enabled
+    ? hashHex.trim().slice(0, BLUEPRINT_LIMITS.ACCESS_LOCK_HASH_MAX)
+    : '';
+
+  if (
+    enabled &&
+    (!cleanSalt ||
+      !cleanHash ||
+      !BLUEPRINT_LIMITS.ACCESS_LOCK_HEX_PATTERN.test(cleanSalt) ||
+      !BLUEPRINT_LIMITS.ACCESS_LOCK_HEX_PATTERN.test(cleanHash))
+  ) {
+    throw new Error('Format kunci akses tidak valid.');
+  }
+
+  try {
+    await updateDoc(doc(db, 'journals', MAIN_JOURNAL_ID), {
+      accessLockEnabled: Boolean(enabled),
+      accessLockSalt: cleanSalt,
+      accessLockHash: cleanHash,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

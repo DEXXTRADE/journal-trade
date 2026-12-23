@@ -36,6 +36,24 @@
           "type": "number",
           "description": "Custom exchange rate defined by the user: how many IDR equal 1 USD (> 0 and <= 1000000)."
         },
+        "accessLockEnabled": {
+          "type": "boolean",
+          "description": "Whether the PIN/password access lock screen is enabled on journal entry."
+        },
+        "accessLockSalt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-fA-F0-9]*$",
+          "description": "Random hex salt used for PBKDF2-SHA256 verification of the access PIN/password."
+        },
+        "accessLockHash": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^[a-fA-F0-9]*$",
+          "description": "Salted PBKDF2-SHA256 hex digest of the access PIN/password (never plaintext)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

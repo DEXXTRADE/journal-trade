@@ -3,8 +3,12 @@ import {
   BarChart3,
   Check,
   Download,
+  Eye,
+  EyeOff,
+  KeyRound,
   LayoutDashboard,
   Layers,
+  Lock,
   Menu,
   Moon,
   NotebookPen,
@@ -43,6 +47,7 @@ import {
   subscribeGoals,
   subscribeJournalSettings,
   subscribeTrades,
+  updateAccessLockInDb,
   updateDailyNoteInDb,
   updateDisplayCurrencyInDb,
   updateGoalInDb,
@@ -70,7 +75,10 @@ import { GoalPhotoLightboxModal } from './components/GoalPhotoLightboxModal';
 import { GoalDashboardStrip, GoalsSection } from './components/GoalsSection';
 import { JournalLogTable } from './components/JournalLogTable';
 import { MethodAnalyticsSection } from './components/MethodAnalyticsSection';
+import { PinLockScreen } from './components/PinLockScreen';
 import { ScreenshotLightboxModal } from './components/ScreenshotLightboxModal';
+import { SecurityLockModal } from './components/SecurityLockModal';
+import { isAccessLockConfigured, type AccessLockConfig } from './utils/accessLock';
 import type {
   AiChatMessage,
   CashflowEntry,
@@ -179,6 +187,37 @@ export default function App() {
   // Persisted AI Analis chat messages
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
 
+  // Synced PIN / password access lock (unlock state strictly in memory — never persisted)
+  const [isSettingsReady, setIsSettingsReady] = useState(false);
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [accessLockConfig, setAccessLockConfig] = useState<AccessLockConfig>({
+    enabled: false,
+    saltHex: '',
+    hashHex: '',
+  });
+  const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
+
+  // Local privacy mode: blur equity / balance amounts while keeping charts & analytics visible
+  const [isBalanceBlurred, setIsBalanceBlurred] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('jurnalfx_blur_balance') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleBalanceBlur = () => {
+    setIsBalanceBlurred((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('jurnalfx_blur_balance', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
   // Apply .dark class to <html> root whenever theme changes
   useEffect(() => {
     const root = document.documentElement;
@@ -189,43 +228,15 @@ export default function App() {
     }
   }, [theme]);
 
-  // Direct Firestore real-time sync (no login gate required)
+  // Step 1: Always sync lightweight journal settings (including hashed PIN lock config)
   useEffect(() => {
     let isCancelled = false;
     let unsubSettings: (() => void) | null = null;
-    let unsubTrades: (() => void) | null = null;
-    let unsubCashflows: (() => void) | null = null;
-    let unsubGoals: (() => void) | null = null;
-    let unsubNotes: (() => void) | null = null;
-    let unsubAiMessages: (() => void) | null = null;
 
-    setIsLoadingJournal(true);
-
-    const startSync = async () => {
+    const startSettingsSync = async () => {
       try {
         await ensureJournalSettings();
         if (isCancelled) return;
-
-        let settingsLoaded = false;
-        let tradesLoaded = false;
-        let cashflowsLoaded = false;
-        let goalsLoaded = false;
-        let notesLoaded = false;
-        let aiMessagesLoaded = false;
-
-        const markReadyIfAllLoaded = () => {
-          if (
-            settingsLoaded &&
-            tradesLoaded &&
-            cashflowsLoaded &&
-            goalsLoaded &&
-            notesLoaded &&
-            aiMessagesLoaded &&
-            !isCancelled
-          ) {
-            setIsLoadingJournal(false);
-          }
-        };
 
         unsubSettings = subscribeJournalSettings(
           (settings) => {
@@ -237,63 +248,12 @@ export default function App() {
             setTheme(settings.theme);
             setDisplayCurrency(settings.displayCurrency);
             setUsdToIdrRate(settings.usdToIdrRate);
-            settingsLoaded = true;
-            markReadyIfAllLoaded();
-          },
-          (err) => {
-            if (!isCancelled) setFatalSyncError(err);
-          }
-        );
-
-        unsubTrades = subscribeTrades(
-          (trades) => {
-            setJournalState((prev) => ({ ...prev, trades }));
-            tradesLoaded = true;
-            markReadyIfAllLoaded();
-          },
-          (err) => {
-            if (!isCancelled) setFatalSyncError(err);
-          }
-        );
-
-        unsubCashflows = subscribeCashflows(
-          (cashflows) => {
-            setJournalState((prev) => ({ ...prev, cashflows }));
-            cashflowsLoaded = true;
-            markReadyIfAllLoaded();
-          },
-          (err) => {
-            if (!isCancelled) setFatalSyncError(err);
-          }
-        );
-
-        unsubGoals = subscribeGoals(
-          (nextGoals) => {
-            setGoals(nextGoals);
-            goalsLoaded = true;
-            markReadyIfAllLoaded();
-          },
-          (err) => {
-            if (!isCancelled) setFatalSyncError(err);
-          }
-        );
-
-        unsubNotes = subscribeDailyNotes(
-          (nextNotes) => {
-            setNotes(nextNotes);
-            notesLoaded = true;
-            markReadyIfAllLoaded();
-          },
-          (err) => {
-            if (!isCancelled) setFatalSyncError(err);
-          }
-        );
-
-        unsubAiMessages = subscribeAiMessages(
-          (nextMessages) => {
-            setAiMessages(nextMessages);
-            aiMessagesLoaded = true;
-            markReadyIfAllLoaded();
+            setAccessLockConfig({
+              enabled: settings.accessLockEnabled,
+              saltHex: settings.accessLockSalt,
+              hashHex: settings.accessLockHash,
+            });
+            setIsSettingsReady(true);
           },
           (err) => {
             if (!isCancelled) setFatalSyncError(err);
@@ -306,18 +266,115 @@ export default function App() {
       }
     };
 
-    void startSync();
+    void startSettingsSync();
 
     return () => {
       isCancelled = true;
       unsubSettings?.();
-      unsubTrades?.();
-      unsubCashflows?.();
-      unsubGoals?.();
-      unsubNotes?.();
-      unsubAiMessages?.();
     };
   }, []);
+
+  // Step 2: Subscribe to trades, cashflows, goals, notes, and AI chat ONLY after PIN unlock
+  useEffect(() => {
+    if (!isSettingsReady || !isUnlocked) {
+      setJournalState((prev) => ({ ...prev, trades: [], cashflows: [] }));
+      setGoals([]);
+      setNotes([]);
+      setAiMessages([]);
+      setScreenshotCache({});
+      setGoalPhotoCache({});
+      setActiveScreenshotTradeId(null);
+      setActiveGoalPhotoId(null);
+      setIsLoadingJournal(true);
+      return;
+    }
+
+    let isCancelled = false;
+    let tradesLoaded = false;
+    let cashflowsLoaded = false;
+    let goalsLoaded = false;
+    let notesLoaded = false;
+    let aiMessagesLoaded = false;
+
+    setIsLoadingJournal(true);
+
+    const markReadyIfAllLoaded = () => {
+      if (
+        tradesLoaded &&
+        cashflowsLoaded &&
+        goalsLoaded &&
+        notesLoaded &&
+        aiMessagesLoaded &&
+        !isCancelled
+      ) {
+        setIsLoadingJournal(false);
+      }
+    };
+
+    const unsubTrades = subscribeTrades(
+      (trades) => {
+        setJournalState((prev) => ({ ...prev, trades }));
+        tradesLoaded = true;
+        markReadyIfAllLoaded();
+      },
+      (err) => {
+        if (!isCancelled) setFatalSyncError(err);
+      }
+    );
+
+    const unsubCashflows = subscribeCashflows(
+      (cashflows) => {
+        setJournalState((prev) => ({ ...prev, cashflows }));
+        cashflowsLoaded = true;
+        markReadyIfAllLoaded();
+      },
+      (err) => {
+        if (!isCancelled) setFatalSyncError(err);
+      }
+    );
+
+    const unsubGoals = subscribeGoals(
+      (nextGoals) => {
+        setGoals(nextGoals);
+        goalsLoaded = true;
+        markReadyIfAllLoaded();
+      },
+      (err) => {
+        if (!isCancelled) setFatalSyncError(err);
+      }
+    );
+
+    const unsubNotes = subscribeDailyNotes(
+      (nextNotes) => {
+        setNotes(nextNotes);
+        notesLoaded = true;
+        markReadyIfAllLoaded();
+      },
+      (err) => {
+        if (!isCancelled) setFatalSyncError(err);
+      }
+    );
+
+    const unsubAiMessages = subscribeAiMessages(
+      (nextMessages) => {
+        setAiMessages(nextMessages);
+        aiMessagesLoaded = true;
+        markReadyIfAllLoaded();
+      },
+      (err) => {
+        if (!isCancelled) setFatalSyncError(err);
+      }
+    );
+
+    return () => {
+      isCancelled = true;
+      unsubTrades();
+      unsubCashflows();
+      unsubGoals();
+      unsubNotes();
+      unsubAiMessages();
+    };
+  }, [isSettingsReady, isUnlocked]);
 
   useEffect(() => {
     document.title = `${journalState.journalName} — Dashboard Jurnal Trading Forex`;
@@ -794,6 +851,54 @@ export default function App() {
       ? 'Analisa Metode Terbaik & Terburuk'
       : 'Log Jurnal Transaksi';
 
+  const handleSaveAccessLock = async (saltHex: string, hashHex: string) => {
+    await updateAccessLockInDb(true, saltHex, hashHex);
+    setAccessLockConfig({
+      enabled: true,
+      saltHex,
+      hashHex,
+    });
+  };
+
+  const handleLockJournal = () => {
+    setIsMobileNavOpen(false);
+    setIsAddTradeOpen(false);
+    setIsCapitalOpen(false);
+    setIsGoalModalOpen(false);
+    setIsNoteModalOpen(false);
+    setIsSecurityModalOpen(false);
+    setDeleteTargetTrade(null);
+    setDeleteTargetGoal(null);
+    setDeleteTargetNote(null);
+    setIsUnlocked(false);
+  };
+
+  if (!isSettingsReady) {
+    return (
+      <div className="min-h-screen bg-[#060A14] text-slate-200 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-11 h-11 rounded-xl bg-teal-500/10 border border-teal-500/30 flex items-center justify-center text-teal-400">
+            <Lock className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <p className="text-sm text-slate-300">Memeriksa kunci akses...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isUnlocked) {
+    const mustUnlock = accessLockConfig.enabled || isAccessLockConfigured(accessLockConfig);
+    return (
+      <PinLockScreen
+        mode={mustUnlock ? 'unlock' : 'setup'}
+        journalName={journalState.journalName}
+        lockConfig={accessLockConfig}
+        onUnlock={() => setIsUnlocked(true)}
+        onSetupComplete={handleSaveAccessLock}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 flex transition-colors duration-200">
       {/* Deep Obsidian Navy Sidebar */}
@@ -888,23 +993,45 @@ export default function App() {
           <div className="p-4 bg-[#111827] dark:bg-slate-900/90 border border-transparent dark:border-slate-800/80 rounded-xl space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="text-[11px] font-medium text-slate-400">Ringkasan Akun</div>
-              <span className="text-[10px] font-mono text-teal-400">
-                {getCurrencyShortLabel(displayCurrency)}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleToggleBalanceBlur}
+                  aria-label={isBalanceBlurred ? 'Tampilkan saldo' : 'Blur saldo'}
+                  aria-pressed={isBalanceBlurred}
+                  title={isBalanceBlurred ? 'Tampilkan saldo' : 'Blur saldo'}
+                  className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded transition-colors"
+                >
+                  {isBalanceBlurred ? (
+                    <EyeOff className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                <span className="text-[10px] font-mono text-teal-400">
+                  {getCurrencyShortLabel(displayCurrency)}
+                </span>
+              </div>
             </div>
-            <div className="text-lg font-bold font-mono tabular-nums text-white">
+            <div
+              className={`text-lg font-bold font-mono tabular-nums text-white transition-all duration-200 ${
+                isBalanceBlurred ? 'blur-md select-none pointer-events-none' : ''
+              }`}
+              aria-hidden={isBalanceBlurred}
+            >
               {formatMoney(overallSummary.currentBalanceIdr, displayCurrency, usdToIdrRate)}
             </div>
             <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800">
               <span className="text-slate-400">Profit/Loss</span>
               <span
-                className={`font-mono tabular-nums font-semibold ${
+                className={`font-mono tabular-nums font-semibold transition-all duration-200 ${
                   overallSummary.pureTradingPnLIdr > 0
                     ? 'text-emerald-400'
                     : overallSummary.pureTradingPnLIdr < 0
                     ? 'text-rose-400'
                     : 'text-slate-300'
-                }`}
+                } ${isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''}`}
+                aria-hidden={isBalanceBlurred}
               >
                 {formatMoney(overallSummary.pureTradingPnLIdr, displayCurrency, usdToIdrRate, true)}
               </span>
@@ -935,14 +1062,24 @@ export default function App() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleDownloadBackupJson}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-medium text-teal-300 hover:text-white bg-slate-900/80 hover:bg-slate-800 border border-slate-800/90 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            Unduh Backup JSON
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => setIsSecurityModalOpen(true)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-medium text-slate-300 hover:text-white bg-slate-900/80 hover:bg-slate-800 border border-slate-800/90 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-teal-400" aria-hidden="true" />
+              Ganti Sandi / PIN
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadBackupJson}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-medium text-teal-300 hover:text-white bg-slate-900/80 hover:bg-slate-800 border border-slate-800/90 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              Unduh Backup JSON
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -1007,6 +1144,17 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  setIsMobileNavOpen(false);
+                  setIsSecurityModalOpen(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-900 border border-slate-800 rounded-lg"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-teal-400" aria-hidden="true" />
+                Ganti Sandi / PIN
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   handleDownloadBackupJson();
                   setIsMobileNavOpen(false);
                 }}
@@ -1014,6 +1162,14 @@ export default function App() {
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 Unduh Backup JSON
+              </button>
+              <button
+                type="button"
+                onClick={handleLockJournal}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded-lg"
+              >
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                Kunci Jurnal
               </button>
             </div>
           </aside>
@@ -1099,6 +1255,44 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleLockJournal}
+              data-testid="lock-journal-button"
+              aria-label="Kunci jurnal"
+              title="Kunci jurnal sekarang"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+              <span className="hidden sm:inline">Kunci</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleBalanceBlur}
+              data-testid="balance-blur-toggle-button"
+              aria-label={isBalanceBlurred ? 'Tampilkan saldo dan equity' : 'Blur saldo dan equity'}
+              aria-pressed={isBalanceBlurred}
+              title={isBalanceBlurred ? 'Tampilkan saldo' : 'Blur saldo'}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                isBalanceBlurred
+                  ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800'
+                  : 'text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+              }`}
+            >
+              {isBalanceBlurred ? (
+                <>
+                  <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Saldo Diblur</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Blur Saldo</span>
+                </>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={handleToggleTheme}
@@ -1212,13 +1406,30 @@ export default function App() {
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {summary.isPeriodFiltered ? 'Saldo Akhir Periode' : 'Saldo Akun Saat Ini'}
                   </div>
-                  <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5 break-all">
+                  <div
+                    className={`text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5 break-all transition-all duration-200 ${
+                      isBalanceBlurred ? 'blur-md select-none pointer-events-none' : ''
+                    }`}
+                    aria-hidden={isBalanceBlurred}
+                  >
                     {formatMoney(summary.currentBalanceIdr, displayCurrency, usdToIdrRate)}
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
-                    {summary.isPeriodFiltered
-                      ? `Saldo awal periode ${formatMoney(summary.initialCapitalIdr, displayCurrency, usdToIdrRate)}`
-                      : `Modal disetor ${formatMoney(summary.totalDepositedIdr, displayCurrency, usdToIdrRate)}`}
+                    {summary.isPeriodFiltered ? 'Saldo awal periode ' : 'Modal disetor '}
+                    <span
+                      className={`inline-block transition-all duration-200 ${
+                        isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                      }`}
+                      aria-hidden={isBalanceBlurred}
+                    >
+                      {formatMoney(
+                        summary.isPeriodFiltered
+                          ? summary.initialCapitalIdr
+                          : summary.totalDepositedIdr,
+                        displayCurrency,
+                        usdToIdrRate
+                      )}
+                    </span>
                   </div>
                 </div>
 
@@ -1236,13 +1447,14 @@ export default function App() {
                     <span className="font-mono text-[10px] text-slate-400">{todayStats.dateLabel}</span>
                   </div>
                   <div
-                    className={`text-xl font-bold font-mono tabular-nums mt-1.5 break-all ${
+                    className={`text-xl font-bold font-mono tabular-nums mt-1.5 break-all transition-all duration-200 ${
                       todayStats.netPnLIdr > 0
                         ? 'text-emerald-700 dark:text-emerald-400'
                         : todayStats.netPnLIdr < 0
                         ? 'text-rose-700 dark:text-rose-400'
                         : 'text-slate-900 dark:text-slate-100'
-                    }`}
+                    } ${isBalanceBlurred ? 'blur-md select-none pointer-events-none' : ''}`}
+                    aria-hidden={isBalanceBlurred}
                   >
                     {formatMoney(todayStats.netPnLIdr, displayCurrency, usdToIdrRate, true)}
                   </div>
@@ -1258,13 +1470,14 @@ export default function App() {
                     {summary.isPeriodFiltered ? 'Profit / Loss Periode' : 'Profit / Loss Bersih'}
                   </div>
                   <div
-                    className={`text-xl font-bold font-mono tabular-nums mt-1.5 break-all ${
+                    className={`text-xl font-bold font-mono tabular-nums mt-1.5 break-all transition-all duration-200 ${
                       summary.pureTradingPnLIdr > 0
                         ? 'text-emerald-700 dark:text-emerald-400'
                         : summary.pureTradingPnLIdr < 0
                         ? 'text-rose-700 dark:text-rose-400'
                         : 'text-slate-900 dark:text-slate-100'
-                    }`}
+                    } ${isBalanceBlurred ? 'blur-md select-none pointer-events-none' : ''}`}
+                    aria-hidden={isBalanceBlurred}
                   >
                     {formatMoney(summary.pureTradingPnLIdr, displayCurrency, usdToIdrRate, true)}
                   </div>
@@ -1293,8 +1506,24 @@ export default function App() {
                     {summary.profitFactor === null ? '∞' : summary.profitFactor.toFixed(2)}
                   </div>
                   <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5">
-                    Avg Win {formatMoney(summary.avgWinIdr, displayCurrency, usdToIdrRate)} · Avg Loss{' '}
-                    {formatMoney(summary.avgLossIdr, displayCurrency, usdToIdrRate)}
+                    Avg Win{' '}
+                    <span
+                      className={`inline-block transition-all duration-200 ${
+                        isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                      }`}
+                      aria-hidden={isBalanceBlurred}
+                    >
+                      {formatMoney(summary.avgWinIdr, displayCurrency, usdToIdrRate)}
+                    </span>{' '}
+                    · Avg Loss{' '}
+                    <span
+                      className={`inline-block transition-all duration-200 ${
+                        isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                      }`}
+                      aria-hidden={isBalanceBlurred}
+                    >
+                      {formatMoney(summary.avgLossIdr, displayCurrency, usdToIdrRate)}
+                    </span>
                   </div>
                 </div>
               </section>
@@ -1307,6 +1536,7 @@ export default function App() {
                     currentBalanceIdr={overallSummary.currentBalanceIdr}
                     displayCurrency={displayCurrency}
                     usdToIdrRate={usdToIdrRate}
+                    isBalanceBlurred={isBalanceBlurred}
                     onOpenGoalsView={() => setActiveView('goals')}
                     onOpenAddGoal={handleOpenAddGoal}
                     onOpenPhoto={handleOpenGoalPhoto}
@@ -1321,6 +1551,7 @@ export default function App() {
                         displayCurrency={displayCurrency}
                         usdToIdrRate={usdToIdrRate}
                         isPeriodFiltered={summary.isPeriodFiltered}
+                        isBalanceBlurred={isBalanceBlurred}
                       />
                     </div>
 
@@ -1459,6 +1690,7 @@ export default function App() {
                   currentBalanceIdr={overallSummary.currentBalanceIdr}
                   displayCurrency={displayCurrency}
                   usdToIdrRate={usdToIdrRate}
+                  isBalanceBlurred={isBalanceBlurred}
                   onOpenAddGoal={handleOpenAddGoal}
                   onEditGoal={handleOpenEditGoal}
                   onRequestDeleteGoal={setDeleteTargetGoal}
@@ -1611,6 +1843,13 @@ export default function App() {
         isDeleting={isDeletingNote}
         onCancel={() => setDeleteTargetNote(null)}
         onConfirm={handleConfirmDeleteNote}
+      />
+
+      <SecurityLockModal
+        isOpen={isSecurityModalOpen}
+        onClose={() => setIsSecurityModalOpen(false)}
+        lockConfig={accessLockConfig}
+        onSaveNewPin={handleSaveAccessLock}
       />
     </div>
   );

@@ -55,3 +55,10 @@ test('firestore.rules secures aiMessages chat history subcollection', () => {
   assert.match(rules, /data\.role in \['user', 'model'\]/);
   assert.match(rules, /data\.text\.size\(\)\s*<=\s*6000/);
 });
+
+test('firestore.rules validates hashed access lock settings fields', () => {
+  assert.match(rules, /accessLockEnabled is bool/);
+  assert.match(rules, /data\.accessLockSalt\.size\(\)\s*<=\s*64/);
+  assert.match(rules, /data\.accessLockHash\.size\(\)\s*<=\s*128/);
+  assert.match(rules, /affectedKeys\(\)\.hasOnly\(\['accessLockEnabled', 'accessLockSalt', 'accessLockHash', 'updatedAt'\]\)/);
+});

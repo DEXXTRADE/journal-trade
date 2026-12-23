@@ -8,6 +8,7 @@ interface EquityCurveChartProps {
   displayCurrency: DisplayCurrency;
   usdToIdrRate: number;
   isPeriodFiltered?: boolean;
+  isBalanceBlurred?: boolean;
 }
 
 type CurveViewMode = 'total' | 'pure';
@@ -18,6 +19,7 @@ export function EquityCurveChart({
   displayCurrency,
   usdToIdrRate,
   isPeriodFiltered = false,
+  isBalanceBlurred = false,
 }: EquityCurveChartProps) {
   const [viewMode, setViewMode] = useState<CurveViewMode>('total');
   const [hoveredStep, setHoveredStep] = useState<number | null>(null);
@@ -156,7 +158,12 @@ export function EquityCurveChart({
             </div>
             <div>
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Saldo Akun</div>
-              <div className="text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+              <div
+                className={`text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5 transition-all duration-200 ${
+                  isBalanceBlurred ? 'blur-md select-none pointer-events-none' : ''
+                }`}
+                aria-hidden={isBalanceBlurred}
+              >
                 {formatMoney(activePoint?.totalBalanceIdr ?? 0, displayCurrency, usdToIdrRate)}
               </div>
             </div>
@@ -164,20 +171,26 @@ export function EquityCurveChart({
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {isPeriodFiltered ? 'Baseline Periode' : 'Modal Disetor'}
               </div>
-              <div className="text-sm font-semibold font-mono tabular-nums text-slate-700 dark:text-slate-300 mt-0.5">
+              <div
+                className={`text-sm font-semibold font-mono tabular-nums text-slate-700 dark:text-slate-300 mt-0.5 transition-all duration-200 ${
+                  isBalanceBlurred ? 'blur-md select-none pointer-events-none' : ''
+                }`}
+                aria-hidden={isBalanceBlurred}
+              >
                 {formatMoney(activePoint?.depositedCapitalIdr ?? 0, displayCurrency, usdToIdrRate)}
               </div>
             </div>
             <div>
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Profit/Loss Murni</div>
               <div
-                className={`text-sm font-semibold font-mono tabular-nums mt-0.5 ${
+                className={`text-sm font-semibold font-mono tabular-nums mt-0.5 transition-all duration-200 ${
                   (activePoint?.pureTradingPnLIdr ?? 0) > 0
                     ? 'text-emerald-700 dark:text-emerald-400'
                     : (activePoint?.pureTradingPnLIdr ?? 0) < 0
                     ? 'text-rose-700 dark:text-rose-400'
                     : 'text-slate-700 dark:text-slate-300'
-                }`}
+                } ${isBalanceBlurred ? 'blur-md select-none pointer-events-none' : ''}`}
+                aria-hidden={isBalanceBlurred}
               >
                 {formatMoney(activePoint?.pureTradingPnLIdr ?? 0, displayCurrency, usdToIdrRate, true)}
               </div>
@@ -214,7 +227,10 @@ export function EquityCurveChart({
                       x={chartDimensions.padLeft - 10}
                       y={y + 4}
                       textAnchor="end"
-                      className="fill-slate-500 dark:fill-slate-400 text-[11px] font-mono tabular-nums"
+                      className={`fill-slate-500 dark:fill-slate-400 text-[11px] font-mono tabular-nums transition-all duration-200 ${
+                        isBalanceBlurred ? '[filter:blur(5px)] select-none' : ''
+                      }`}
+                      aria-hidden={isBalanceBlurred}
                     >
                       {formatMoney(tick, displayCurrency, usdToIdrRate)}
                     </text>
@@ -320,7 +336,11 @@ export function EquityCurveChart({
                       onFocus={() => setHoveredStep(pt.step)}
                       onMouseLeave={() => setHoveredStep(null)}
                       tabIndex={0}
-                      aria-label={`${pt.label}: Saldo ${formatMoney(pt.totalBalanceIdr, displayCurrency, usdToIdrRate)}`}
+                      aria-label={
+                        isBalanceBlurred
+                          ? `${pt.label}: Saldo disembunyikan`
+                          : `${pt.label}: Saldo ${formatMoney(pt.totalBalanceIdr, displayCurrency, usdToIdrRate)}`
+                      }
                     />
                   </g>
                 );

@@ -19,6 +19,7 @@ interface GoalsSectionProps {
   currentBalanceIdr: number;
   displayCurrency: DisplayCurrency;
   usdToIdrRate: number;
+  isBalanceBlurred?: boolean;
   onOpenAddGoal: () => void;
   onEditGoal: (goal: FinancialGoal) => void;
   onRequestDeleteGoal: (goal: FinancialGoal) => void;
@@ -31,6 +32,7 @@ interface GoalDashboardStripProps {
   currentBalanceIdr: number;
   displayCurrency: DisplayCurrency;
   usdToIdrRate: number;
+  isBalanceBlurred?: boolean;
   onOpenGoalsView: () => void;
   onOpenAddGoal: () => void;
   onOpenPhoto: (goal: FinancialGoal) => void;
@@ -56,6 +58,7 @@ export function GoalDashboardStrip({
   currentBalanceIdr,
   displayCurrency,
   usdToIdrRate,
+  isBalanceBlurred = false,
   onOpenGoalsView,
   onOpenAddGoal,
   onOpenPhoto,
@@ -182,7 +185,15 @@ export function GoalDashboardStrip({
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
             <span>
-              {formatMoney(Math.max(0, currentBalanceIdr), displayCurrency, usdToIdrRate)} /{' '}
+              <span
+                className={`inline-block transition-all duration-200 ${
+                  isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                }`}
+                aria-hidden={isBalanceBlurred}
+              >
+                {formatMoney(Math.max(0, currentBalanceIdr), displayCurrency, usdToIdrRate)}
+              </span>{' '}
+              /{' '}
               <strong className="text-slate-900 dark:text-slate-100">
                 {formatMoney(featured.targetAmountIdr, displayCurrency, usdToIdrRate)}
               </strong>
@@ -192,7 +203,12 @@ export function GoalDashboardStrip({
                 <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                 Siap diwujudkan
                 {progress.surplusIdr > 0 && (
-                  <span className="font-mono font-medium">
+                  <span
+                    className={`font-mono font-medium inline-block transition-all duration-200 ${
+                      isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                    }`}
+                    aria-hidden={isBalanceBlurred}
+                  >
                     (+{formatMoney(progress.surplusIdr, displayCurrency, usdToIdrRate)})
                   </span>
                 )}
@@ -200,7 +216,12 @@ export function GoalDashboardStrip({
             ) : (
               <span>
                 Kurang{' '}
-                <strong className="text-slate-800 dark:text-slate-200">
+                <strong
+                  className={`text-slate-800 dark:text-slate-200 inline-block transition-all duration-200 ${
+                    isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                  }`}
+                  aria-hidden={isBalanceBlurred}
+                >
                   {formatMoney(progress.remainingIdr, displayCurrency, usdToIdrRate)}
                 </strong>
               </span>
@@ -237,6 +258,7 @@ export function GoalsSection({
   currentBalanceIdr,
   displayCurrency,
   usdToIdrRate,
+  isBalanceBlurred = false,
   onOpenAddGoal,
   onEditGoal,
   onRequestDeleteGoal,
@@ -304,7 +326,12 @@ export function GoalsSection({
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Saldo Tersinkron
             </div>
-            <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            <div
+              className={`text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 transition-all duration-200 ${
+                isBalanceBlurred ? 'blur-md select-none pointer-events-none' : ''
+              }`}
+              aria-hidden={isBalanceBlurred}
+            >
               {formatMoney(currentBalanceIdr, displayCurrency, usdToIdrRate)}
             </div>
             {currentBalanceIdr < 0 && (
@@ -525,18 +552,43 @@ export function GoalsSection({
 
                     <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                       <span>
-                        Saldo {formatMoney(Math.max(0, currentBalanceIdr), displayCurrency, usdToIdrRate)}
+                        Saldo{' '}
+                        <span
+                          className={`inline-block transition-all duration-200 ${
+                            isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                          }`}
+                          aria-hidden={isBalanceBlurred}
+                        >
+                          {formatMoney(Math.max(0, currentBalanceIdr), displayCurrency, usdToIdrRate)}
+                        </span>
                       </span>
                       {progress.isAchieved ? (
                         <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                          {progress.surplusIdr > 0
-                            ? `Surplus ${formatMoney(progress.surplusIdr, displayCurrency, usdToIdrRate)}`
-                            : 'Pas di target'}
+                          {progress.surplusIdr > 0 ? (
+                            <>
+                              Surplus{' '}
+                              <span
+                                className={`inline-block transition-all duration-200 ${
+                                  isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                                }`}
+                                aria-hidden={isBalanceBlurred}
+                              >
+                                {formatMoney(progress.surplusIdr, displayCurrency, usdToIdrRate)}
+                              </span>
+                            </>
+                          ) : (
+                            'Pas di target'
+                          )}
                         </span>
                       ) : (
                         <span>
                           Kurang{' '}
-                          <strong className="text-slate-700 dark:text-slate-300">
+                          <strong
+                            className={`text-slate-700 dark:text-slate-300 inline-block transition-all duration-200 ${
+                              isBalanceBlurred ? 'blur-sm select-none pointer-events-none' : ''
+                            }`}
+                            aria-hidden={isBalanceBlurred}
+                          >
                             {formatMoney(progress.remainingIdr, displayCurrency, usdToIdrRate)}
                           </strong>
                         </span>
