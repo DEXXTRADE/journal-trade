@@ -24,6 +24,7 @@ import type {
   NoteMood,
   ThemeMode,
   TradeEntry,
+  TradePhoto,
 } from '../types/journal';
 import {
   BLUEPRINT_LIMITS,
@@ -53,6 +54,29 @@ export interface ScreenshotPayload {
   mimeType: 'image/webp' | 'image/jpeg' | 'image/png';
   fullDataUrl: string;
   thumbDataUrl: string;
+  label?: string;
+}
+
+function sanitizeShotLabel(val?: string): string {
+  return clampString(typeof val === 'string' ? val : '', BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX);
+}
+
+function isValidScreenshotPayload(shot: ScreenshotPayload | undefined): shot is ScreenshotPayload {
+  return Boolean(
+    shot &&
+      isValidImageUrl(shot.fullDataUrl) &&
+      shot.fullDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX &&
+      isValidImageUrl(shot.thumbDataUrl) &&
+      shot.thumbDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX
+  );
+}
+
+function normalizeScreenshotList(
+  screenshots?: ScreenshotPayload | ScreenshotPayload[]
+): ScreenshotPayload[] {
+  if (!screenshots) return [];
+  const arr = Array.isArray(screenshots) ? screenshots : [screenshots];
+  return arr.filter(isValidScreenshotPayload).slice(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE);
 }
 
 function clampString(val: string, maxLen: number): string {
@@ -249,6 +273,12 @@ export function subscribeTrades(
           note: typeof data.note === 'string' ? data.note : '',
           hasScreenshot: Boolean(data.hasScreenshot && screenshotThumb),
           screenshotThumb,
+          screenshotCount:
+            typeof data.screenshotCount === 'number' && data.screenshotCount >= 0
+              ? Math.round(data.screenshotCount)
+              : Boolean(data.hasScreenshot && screenshotThumb)
+              ? 1
+              : 0,
           createdAt:
             typeof data.clientCreatedAt === 'string'
               ? data.clientCreatedAt
@@ -418,34 +448,40 @@ export async function updateAccessLockInDb(
 
 export async function addTradeInDb(
   trade: Omit<TradeEntry, 'id' | 'createdAt'>,
-  screenshot?: ScreenshotPayload
+  screenshots?: ScreenshotPayload | ScreenshotPayload[]
 ): Promise<void> {
   const tradeId = `trade-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const path = `journals/${MAIN_JOURNAL_ID}/trades/${tradeId}`;
-  const hasValidShot =
-    Boolean(screenshot) &&
-    isValidImageUrl(screenshot?.fullDataUrl) &&
-    screenshot!.fullDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX &&
-    isValidImageUrl(screenshot?.thumbDataUrl) &&
-    screenshot!.thumbDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX;
+  const validShots = normalizeScreenshotList(screenshots);
 
   const tradePayload = buildTradePayload(
     trade,
     new Date().toISOString(),
-    hasValidShot ? screenshot!.thumbDataUrl : undefined
+    validShots[0]?.thumbDataUrl
   );
+  if (validShots.length > 0) {
+    tradePayload.screenshotCount = validShots.length;
+  }
 
   try {
-    if (hasValidShot && screenshot) {
+    if (validShots.length > 0) {
       const batch = writeBatch(db);
+      const nowMs = Date.now();
       batch.set(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId), tradePayload);
-      batch.set(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId), {
-        journalId: MAIN_JOURNAL_ID,
-        tradeId,
-        mimeType: screenshot.mimeType,
-        imageDataUrl: screenshot.fullDataUrl,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      validShots.forEach((shot, idx) => {
+        const photoId = `ph-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+        batch.set(doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', photoId), {
+          journalId: MAIN_JOURNAL_ID,
+          tradeId,
+          label: sanitizeShotLabel(shot.label),
+          mimeType: shot.mimeType,
+          imageDataUrl: shot.fullDataUrl,
+          thumbDataUrl: shot.thumbDataUrl,
+          order: idx,
+          clientCreatedAt: new Date(nowMs + idx).toISOString(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       });
       await batch.commit();
     } else {
@@ -458,42 +494,43 @@ export async function addTradeInDb(
 
 export async function batchAddTradesInDb(
   trades: Array<Omit<TradeEntry, 'id' | 'createdAt'>>,
-  sharedScreenshot?: ScreenshotPayload
+  sharedScreenshots?: ScreenshotPayload | ScreenshotPayload[]
 ): Promise<void> {
   const path = `journals/${MAIN_JOURNAL_ID}/trades`;
   const batch = writeBatch(db);
   const nowMs = Date.now();
-  const hasValidShot =
-    Boolean(sharedScreenshot) &&
-    isValidImageUrl(sharedScreenshot?.fullDataUrl) &&
-    sharedScreenshot!.fullDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX &&
-    isValidImageUrl(sharedScreenshot?.thumbDataUrl) &&
-    sharedScreenshot!.thumbDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX;
+  const validShots = normalizeScreenshotList(sharedScreenshots);
 
   trades.forEach((trade, idx) => {
     const tradeId = `imp-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
     const clientCreatedAt = new Date(nowMs + idx * 1000).toISOString();
     const ref = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
-    batch.set(
-      ref,
-      buildTradePayload(
-        trade,
-        clientCreatedAt,
-        hasValidShot ? sharedScreenshot!.thumbDataUrl : undefined
-      )
+    const tradePayload = buildTradePayload(
+      trade,
+      clientCreatedAt,
+      validShots[0]?.thumbDataUrl
     );
+    if (validShots.length > 0) {
+      tradePayload.screenshotCount = validShots.length;
+    }
+    batch.set(ref, tradePayload);
 
-    if (hasValidShot && sharedScreenshot) {
-      const shotRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId);
-      batch.set(shotRef, {
+    validShots.forEach((shot, sIdx) => {
+      const photoId = `ph-${nowMs}-${idx}-${sIdx}-${Math.random().toString(36).slice(2, 6)}`;
+      const photoRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', photoId);
+      batch.set(photoRef, {
         journalId: MAIN_JOURNAL_ID,
         tradeId,
-        mimeType: sharedScreenshot.mimeType,
-        imageDataUrl: sharedScreenshot.fullDataUrl,
+        label: sanitizeShotLabel(shot.label),
+        mimeType: shot.mimeType,
+        imageDataUrl: shot.fullDataUrl,
+        thumbDataUrl: shot.thumbDataUrl,
+        order: sIdx,
+        clientCreatedAt: new Date(nowMs + idx * 1000 + sIdx).toISOString(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    }
+    });
   });
 
   try {
@@ -503,17 +540,202 @@ export async function batchAddTradesInDb(
   }
 }
 
-export async function getTradeScreenshotFromDb(tradeId: string): Promise<string | null> {
-  const path = `journals/${MAIN_JOURNAL_ID}/screenshots/${tradeId}`;
+export async function getTradePhotosFromDb(
+  tradeId: string,
+  legacyThumbFallback?: string
+): Promise<TradePhoto[]> {
+  const path = `journals/${MAIN_JOURNAL_ID}/tradePhotos`;
   try {
-    const snap = await getDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId));
-    if (!snap.exists()) return null;
-    const data = snap.data();
-    return typeof data.imageDataUrl === 'string' && isValidImageUrl(data.imageDataUrl)
-      ? data.imageDataUrl
-      : null;
+    const q = query(
+      collection(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos'),
+      where('journalId', '==', MAIN_JOURNAL_ID),
+      where('tradeId', '==', tradeId)
+    );
+    const snap = await getDocs(q);
+    const photos: TradePhoto[] = snap.docs
+      .map((d) => {
+        const data = d.data();
+        const mimeType: TradePhoto['mimeType'] =
+          data.mimeType === 'image/jpeg' || data.mimeType === 'image/png'
+            ? data.mimeType
+            : 'image/webp';
+        return {
+          id: d.id,
+          tradeId,
+          label: typeof data.label === 'string' ? data.label : '',
+          mimeType,
+          imageDataUrl: typeof data.imageDataUrl === 'string' ? data.imageDataUrl : '',
+          thumbDataUrl: typeof data.thumbDataUrl === 'string' ? data.thumbDataUrl : '',
+          order: typeof data.order === 'number' ? data.order : 0,
+          createdAt:
+            typeof data.clientCreatedAt === 'string'
+              ? data.clientCreatedAt
+              : new Date().toISOString(),
+        };
+      })
+      .filter((p) => isValidImageUrl(p.imageDataUrl))
+      .sort((a, b) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.createdAt.localeCompare(b.createdAt);
+      });
+
+    // Backward compatibility: include legacy single screenshot if present
+    const legacySnap = await getDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId));
+    if (legacySnap.exists()) {
+      const data = legacySnap.data();
+      if (typeof data.imageDataUrl === 'string' && isValidImageUrl(data.imageDataUrl)) {
+        const mimeType: TradePhoto['mimeType'] =
+          data.mimeType === 'image/jpeg' || data.mimeType === 'image/png'
+            ? data.mimeType
+            : 'image/webp';
+        const thumbDataUrl =
+          legacyThumbFallback && isValidImageUrl(legacyThumbFallback)
+            ? legacyThumbFallback
+            : data.imageDataUrl.slice(0, BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX);
+        photos.unshift({
+          id: 'legacy',
+          tradeId,
+          label: 'Chart',
+          mimeType,
+          imageDataUrl: data.imageDataUrl,
+          thumbDataUrl: isValidImageUrl(thumbDataUrl) ? thumbDataUrl : data.imageDataUrl,
+          order: -1,
+          createdAt: new Date(0).toISOString(),
+        });
+      }
+    }
+
+    return photos;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function getTradeScreenshotFromDb(tradeId: string): Promise<string | null> {
+  const photos = await getTradePhotosFromDb(tradeId);
+  return photos[0]?.imageDataUrl ?? null;
+}
+
+export async function addTradePhotosInDb(
+  tradeId: string,
+  newScreenshots: ScreenshotPayload[],
+  legacyThumbFallback?: string
+): Promise<TradePhoto[]> {
+  const path = `journals/${MAIN_JOURNAL_ID}/tradePhotos`;
+  const validNew = newScreenshots.filter(isValidScreenshotPayload);
+  if (validNew.length === 0) {
+    throw new Error('Data screenshot tidak valid atau melebihi batas ukuran.');
+  }
+
+  try {
+    const existing = await getTradePhotosFromDb(tradeId, legacyThumbFallback);
+    const remainingSlots = Math.max(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE - existing.length);
+    if (remainingSlots <= 0) {
+      throw new Error(
+        `Maksimal ${BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE} screenshot per trade.`
+      );
+    }
+
+    const toAdd = validNew.slice(0, remainingSlots);
+    const maxOrder = existing.reduce((max, p) => Math.max(max, p.order), -1);
+    const nowMs = Date.now();
+    const batch = writeBatch(db);
+    const addedPhotos: TradePhoto[] = [];
+
+    toAdd.forEach((shot, idx) => {
+      const photoId = `ph-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+      const order = Math.min(20, Math.max(0, maxOrder + 1 + idx));
+      const label = sanitizeShotLabel(shot.label);
+      const clientCreatedAt = new Date(nowMs + idx).toISOString();
+      batch.set(doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', photoId), {
+        journalId: MAIN_JOURNAL_ID,
+        tradeId,
+        label,
+        mimeType: shot.mimeType,
+        imageDataUrl: shot.fullDataUrl,
+        thumbDataUrl: shot.thumbDataUrl,
+        order,
+        clientCreatedAt,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      addedPhotos.push({
+        id: photoId,
+        tradeId,
+        label,
+        mimeType: shot.mimeType,
+        imageDataUrl: shot.fullDataUrl,
+        thumbDataUrl: shot.thumbDataUrl,
+        order,
+        createdAt: clientCreatedAt,
+      });
+    });
+
+    const combined = [...existing, ...addedPhotos];
+    const coverThumb = combined[0]?.thumbDataUrl || toAdd[0].thumbDataUrl;
+    batch.update(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId), {
+      hasScreenshot: true,
+      screenshotThumb: coverThumb,
+      screenshotCount: Math.min(20, combined.length),
+    });
+
+    await batch.commit();
+    return combined;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return [];
+  }
+}
+
+export async function updateTradePhotoLabelInDb(
+  photoId: string,
+  label: string
+): Promise<void> {
+  if (!photoId || photoId === 'legacy') return;
+  const path = `journals/${MAIN_JOURNAL_ID}/tradePhotos/${photoId}`;
+  try {
+    await updateDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', photoId), {
+      label: sanitizeShotLabel(label),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTradePhotoInDb(
+  tradeId: string,
+  photoId: string,
+  legacyThumbFallback?: string
+): Promise<TradePhoto[]> {
+  const path =
+    photoId === 'legacy'
+      ? `journals/${MAIN_JOURNAL_ID}/screenshots/${tradeId}`
+      : `journals/${MAIN_JOURNAL_ID}/tradePhotos/${photoId}`;
+  try {
+    const existing = await getTradePhotosFromDb(tradeId, legacyThumbFallback);
+    const remaining = existing.filter((p) => p.id !== photoId);
+    const batch = writeBatch(db);
+
+    if (photoId === 'legacy') {
+      batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId));
+    } else {
+      batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', photoId));
+    }
+
+    const cover = remaining[0];
+    batch.update(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId), {
+      hasScreenshot: remaining.length > 0,
+      screenshotThumb: cover?.thumbDataUrl || '',
+      screenshotCount: remaining.length,
+    });
+
+    await batch.commit();
+    return remaining;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    return [];
   }
 }
 
@@ -521,54 +743,19 @@ export async function attachTradeScreenshotInDb(
   tradeId: string,
   screenshot: ScreenshotPayload
 ): Promise<void> {
-  const path = `journals/${MAIN_JOURNAL_ID}/screenshots/${tradeId}`;
-  if (
-    !isValidImageUrl(screenshot.fullDataUrl) ||
-    screenshot.fullDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX ||
-    !isValidImageUrl(screenshot.thumbDataUrl) ||
-    screenshot.thumbDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX
-  ) {
-    throw new Error('Data screenshot tidak valid atau melebihi batas ukuran.');
-  }
-
-  try {
-    const shotRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId);
-    const tradeRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
-    const existingShot = await getDoc(shotRef);
-
-    const batch = writeBatch(db);
-    if (existingShot.exists()) {
-      batch.update(shotRef, {
-        mimeType: screenshot.mimeType,
-        imageDataUrl: screenshot.fullDataUrl,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.set(shotRef, {
-        journalId: MAIN_JOURNAL_ID,
-        tradeId,
-        mimeType: screenshot.mimeType,
-        imageDataUrl: screenshot.fullDataUrl,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    batch.update(tradeRef, {
-      hasScreenshot: true,
-      screenshotThumb: screenshot.thumbDataUrl,
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await addTradePhotosInDb(tradeId, [screenshot]);
 }
 
 export type TradeScreenshotAction =
   | { mode: 'keep' }
   | { mode: 'replace'; screenshot: ScreenshotPayload }
-  | { mode: 'remove' };
+  | { mode: 'remove' }
+  | {
+      mode: 'sync';
+      add: ScreenshotPayload[];
+      removeIds: string[];
+      labelUpdates: Array<{ id: string; label: string }>;
+    };
 
 export async function updateTradeInDb(
   tradeId: string,
@@ -613,14 +800,71 @@ export async function updateTradeInDb(
       return;
     }
 
+    if (screenshotAction.mode === 'sync') {
+      const existing = await getTradePhotosFromDb(tradeId);
+      const removeSet = new Set(screenshotAction.removeIds);
+      const kept = existing.filter((p) => !removeSet.has(p.id));
+      const labelMap = new Map(
+        screenshotAction.labelUpdates.map((u) => [u.id, sanitizeShotLabel(u.label)])
+      );
+      const validAdd = screenshotAction.add
+        .filter(isValidScreenshotPayload)
+        .slice(0, Math.max(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE - kept.length));
+
+      const batch = writeBatch(db);
+      for (const removeId of removeSet) {
+        if (removeId === 'legacy') {
+          batch.delete(shotRef);
+        } else {
+          batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', removeId));
+        }
+      }
+
+      for (const p of kept) {
+        if (p.id !== 'legacy' && labelMap.has(p.id) && labelMap.get(p.id) !== p.label) {
+          batch.update(doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', p.id), {
+            label: labelMap.get(p.id) ?? '',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      const maxOrder = kept.reduce((max, p) => Math.max(max, p.order), -1);
+      const nowMs = Date.now();
+      const addedThumbs: string[] = [];
+      validAdd.forEach((shot, idx) => {
+        const photoId = `ph-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+        const order = Math.min(20, Math.max(0, maxOrder + 1 + idx));
+        batch.set(doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', photoId), {
+          journalId: MAIN_JOURNAL_ID,
+          tradeId,
+          label: sanitizeShotLabel(shot.label),
+          mimeType: shot.mimeType,
+          imageDataUrl: shot.fullDataUrl,
+          thumbDataUrl: shot.thumbDataUrl,
+          order,
+          clientCreatedAt: new Date(nowMs + idx).toISOString(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        addedThumbs.push(shot.thumbDataUrl);
+      });
+
+      const totalCount = kept.length + validAdd.length;
+      const coverThumb = kept[0]?.thumbDataUrl || addedThumbs[0] || '';
+      batch.update(tradeRef, {
+        ...tradeUpdate,
+        hasScreenshot: totalCount > 0,
+        screenshotThumb: coverThumb,
+        screenshotCount: Math.min(20, totalCount),
+      });
+      await batch.commit();
+      return;
+    }
+
     if (screenshotAction.mode === 'replace') {
       const { screenshot } = screenshotAction;
-      if (
-        !isValidImageUrl(screenshot.fullDataUrl) ||
-        screenshot.fullDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_FULL_MAX ||
-        !isValidImageUrl(screenshot.thumbDataUrl) ||
-        screenshot.thumbDataUrl.length > BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX
-      ) {
+      if (!isValidScreenshotPayload(screenshot)) {
         throw new Error('Data screenshot tidak valid atau melebihi batas ukuran.');
       }
 
@@ -653,14 +897,23 @@ export async function updateTradeInDb(
 
     // screenshotAction.mode === 'remove'
     const existingShot = await getDoc(shotRef);
+    const photosSnap = await getDocs(
+      query(
+        collection(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos'),
+        where('journalId', '==', MAIN_JOURNAL_ID),
+        where('tradeId', '==', tradeId)
+      )
+    );
     const batch = writeBatch(db);
     if (existingShot.exists()) {
       batch.delete(shotRef);
     }
+    photosSnap.docs.forEach((d) => batch.delete(d.ref));
     batch.update(tradeRef, {
       ...tradeUpdate,
       hasScreenshot: false,
       screenshotThumb: '',
+      screenshotCount: 0,
     });
     await batch.commit();
   } catch (error) {
@@ -674,14 +927,23 @@ export async function removeTradeScreenshotInDb(tradeId: string): Promise<void> 
     const shotRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId);
     const tradeRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
     const existingShot = await getDoc(shotRef);
+    const photosSnap = await getDocs(
+      query(
+        collection(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos'),
+        where('journalId', '==', MAIN_JOURNAL_ID),
+        where('tradeId', '==', tradeId)
+      )
+    );
 
     const batch = writeBatch(db);
     if (existingShot.exists()) {
       batch.delete(shotRef);
     }
+    photosSnap.docs.forEach((d) => batch.delete(d.ref));
     batch.update(tradeRef, {
       hasScreenshot: false,
       screenshotThumb: '',
+      screenshotCount: 0,
     });
     await batch.commit();
   } catch (error) {
@@ -695,10 +957,21 @@ export async function deleteTradeInDb(
 ): Promise<void> {
   const path = `journals/${MAIN_JOURNAL_ID}/trades/${tradeId}`;
   try {
-    if (hasScreenshot) {
+    const photosSnap = await getDocs(
+      query(
+        collection(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos'),
+        where('journalId', '==', MAIN_JOURNAL_ID),
+        where('tradeId', '==', tradeId)
+      )
+    );
+
+    if (hasScreenshot || !photosSnap.empty) {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId));
-      batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId));
+      if (hasScreenshot) {
+        batch.delete(doc(db, 'journals', MAIN_JOURNAL_ID, 'screenshots', tradeId));
+      }
+      photosSnap.docs.forEach((d) => batch.delete(d.ref));
       await batch.commit();
     } else {
       await deleteDoc(doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId));

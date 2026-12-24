@@ -7,13 +7,14 @@ import {
   type DragEvent,
   type FormEvent,
 } from 'react';
-import { ImagePlus, Loader2, Plus, Save, Send, X } from 'lucide-react';
+import { ImagePlus, Loader2, Plus, Save, Send, Trash2, X } from 'lucide-react';
 import type {
   ComputedTradeRow,
   DisplayCurrency,
   TradeDirection,
   TradeEntry,
   TradeOutcome,
+  TradePhoto,
   TradingSession,
 } from '../types/journal';
 import {
@@ -38,15 +39,31 @@ import type {
   TradeScreenshotAction,
 } from '../services/firestoreJournal';
 
+interface DraftScreenshotItem {
+  localId: string;
+  name: string;
+  label: string;
+  compressed: CompressedScreenshot;
+}
+
+interface ExistingPhotoItem {
+  id: string;
+  label: string;
+  thumbDataUrl: string;
+  imageDataUrl: string;
+  isRemoved: boolean;
+}
+
 interface AddTradeModalProps {
   isOpen: boolean;
   onClose: () => void;
   displayCurrency: DisplayCurrency;
   usdToIdrRate: number;
   editingTrade?: ComputedTradeRow | null;
+  onLoadTradePhotos?: (tradeId: string, legacyThumb?: string) => Promise<TradePhoto[]>;
   onSubmitManualTrade: (
     trade: Omit<TradeEntry, 'id' | 'createdAt'>,
-    screenshot?: ScreenshotPayload
+    screenshots?: ScreenshotPayload[]
   ) => void;
   onSubmitEditTrade?: (
     tradeId: string,
@@ -57,7 +74,7 @@ interface AddTradeModalProps {
     rawText: string;
     imageBase64?: string;
     imageMimeType?: string;
-    screenshot?: ScreenshotPayload;
+    screenshots?: ScreenshotPayload[];
   }) => Promise<boolean>;
   isImportingAi: boolean;
   aiError: string | null;
@@ -65,6 +82,8 @@ interface AddTradeModalProps {
 }
 
 type ModalTab = 'manual' | 'import';
+
+const TIMEFRAME_PRESETS = ['H4', 'H1', 'M30', 'M15', 'M5', 'M1', 'Entry', 'Exit'];
 
 function formatKb(dataUrl: string): string {
   const approxBytes = Math.round((dataUrl.length * 3) / 4);
@@ -80,12 +99,23 @@ function formatPnlForInput(pnlIdr: number, currency: DisplayCurrency, rate: numb
   return String(Number(converted.toFixed(2)));
 }
 
+function guessTimeframeLabel(fileName: string): string {
+  const upper = fileName.toUpperCase();
+  for (const tf of ['MN', 'W1', 'D1', 'H4', 'H1', 'M30', 'M15', 'M5', 'M1']) {
+    if (new RegExp(`(^|[^A-Z0-9])${tf}([^A-Z0-9]|$)`).test(upper)) {
+      return tf;
+    }
+  }
+  return '';
+}
+
 export function AddTradeModal({
   isOpen,
   onClose,
   displayCurrency,
   usdToIdrRate,
   editingTrade = null,
+  onLoadTradePhotos,
   onSubmitManualTrade,
   onSubmitEditTrade,
   onSubmitAiImport,
@@ -110,19 +140,17 @@ export function AddTradeModal({
   const [manualError, setManualError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
-  // Manual / Edit screenshot state
-  const [manualShot, setManualShot] = useState<CompressedScreenshot | null>(null);
-  const [manualShotName, setManualShotName] = useState<string | null>(null);
-  const [existingThumbUrl, setExistingThumbUrl] = useState<string | null>(null);
-  const [removeExistingShot, setRemoveExistingShot] = useState(false);
+  // Manual / Edit multi-screenshot state
+  const [manualShots, setManualShots] = useState<DraftScreenshotItem[]>([]);
+  const [existingPhotos, setExistingPhotos] = useState<ExistingPhotoItem[]>([]);
+  const [isLoadingExistingPhotos, setIsLoadingExistingPhotos] = useState(false);
   const [isCompressingManual, setIsCompressingManual] = useState(false);
   const [isDraggingManual, setIsDraggingManual] = useState(false);
   const manualFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Import state
+  // Import multi-screenshot state
   const [rawText, setRawText] = useState('');
-  const [importShot, setImportShot] = useState<CompressedScreenshot | null>(null);
-  const [imageFileName, setImageFileName] = useState<string | null>(null);
+  const [importShots, setImportShots] = useState<DraftScreenshotItem[]>([]);
   const [isCompressingImport, setIsCompressingImport] = useState(false);
   const [isDraggingImport, setIsDraggingImport] = useState(false);
   const [importValidationError, setImportValidationError] = useState<string | null>(null);
@@ -131,12 +159,12 @@ export function AddTradeModal({
   useEffect(() => {
     if (!isOpen) return;
 
+    let cancelled = false;
     setManualError(null);
     setActiveTab('manual');
     setInputCurrency(displayCurrency);
-    setManualShot(null);
-    setManualShotName(null);
-    setRemoveExistingShot(false);
+    setManualShots([]);
+    setExistingPhotos([]);
     setIsSavingEdit(false);
     if (manualFileInputRef.current) manualFileInputRef.current.value = '';
 
@@ -150,11 +178,41 @@ export function AddTradeModal({
       setOutcome(editingTrade.outcome);
       setPnlAmount(formatPnlForInput(editingTrade.pnlIdr, displayCurrency, usdToIdrRate));
       setNote(editingTrade.note || '');
-      setExistingThumbUrl(
-        editingTrade.hasScreenshot && editingTrade.screenshotThumb
-          ? editingTrade.screenshotThumb
-          : null
-      );
+
+      if (editingTrade.hasScreenshot && onLoadTradePhotos) {
+        setIsLoadingExistingPhotos(true);
+        void onLoadTradePhotos(editingTrade.id, editingTrade.screenshotThumb)
+          .then((loaded) => {
+            if (cancelled) return;
+            setExistingPhotos(
+              loaded.map((p) => ({
+                id: p.id,
+                label: p.label,
+                thumbDataUrl: p.thumbDataUrl || p.imageDataUrl,
+                imageDataUrl: p.imageDataUrl,
+                isRemoved: false,
+              }))
+            );
+          })
+          .catch(() => {
+            if (!cancelled && editingTrade.screenshotThumb) {
+              setExistingPhotos([
+                {
+                  id: 'legacy',
+                  label: 'Chart',
+                  thumbDataUrl: editingTrade.screenshotThumb,
+                  imageDataUrl: editingTrade.screenshotThumb,
+                  isRemoved: false,
+                },
+              ]);
+            }
+          })
+          .finally(() => {
+            if (!cancelled) setIsLoadingExistingPhotos(false);
+          });
+      } else {
+        setIsLoadingExistingPhotos(false);
+      }
     } else {
       setDateKey(getLocalDateKey());
       setSession('London');
@@ -165,9 +223,13 @@ export function AddTradeModal({
       setOutcome('Win');
       setPnlAmount('');
       setNote('');
-      setExistingThumbUrl(null);
+      setIsLoadingExistingPhotos(false);
     }
-  }, [isOpen, editingTrade, displayCurrency, usdToIdrRate]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, editingTrade, displayCurrency, usdToIdrRate, onLoadTradePhotos]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -181,6 +243,17 @@ export function AddTradeModal({
   }, [isOpen, isSavingEdit, isImportingAi, onClose]);
 
   if (!isOpen) return null;
+
+  const keptExistingCount = existingPhotos.filter((p) => !p.isRemoved).length;
+  const totalManualCount = keptExistingCount + manualShots.length;
+  const remainingManualSlots = Math.max(
+    0,
+    BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE - totalManualCount
+  );
+  const remainingImportSlots = Math.max(
+    0,
+    BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE - importShots.length
+  );
 
   const parsedInputPnl = Number(pnlAmount || '0');
   const previewIdr =
@@ -202,14 +275,42 @@ export function AddTradeModal({
     setInputCurrency(nextCurrency);
   };
 
-  const processManualImage = async (file: File | Blob, label?: string) => {
+  const processManualImages = async (files: Array<File | Blob>, labels?: string[]) => {
+    if (files.length === 0) return;
     setManualError(null);
+
+    if (remainingManualSlots <= 0) {
+      setManualError(`Maksimal ${BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE} screenshot per trade.`);
+      return;
+    }
+
+    const slice = files.slice(0, remainingManualSlots);
+    if (files.length > slice.length) {
+      setManualError(
+        `Hanya ${slice.length} foto ditambahkan (maksimal ${BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE} foto per trade).`
+      );
+    }
+
     setIsCompressingManual(true);
     try {
-      const compressed = await compressTradeScreenshot(file);
-      setManualShot(compressed);
-      setManualShotName(label || (file instanceof File ? file.name : 'screenshot-paste.png'));
-      setRemoveExistingShot(false);
+      const additions: DraftScreenshotItem[] = [];
+      for (let i = 0; i < slice.length; i += 1) {
+        const file = slice[i];
+        const compressed = await compressTradeScreenshot(file);
+        const name = labels?.[i] || (file instanceof File ? file.name : `screenshot-${Date.now()}.png`);
+        additions.push({
+          localId: `draft-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          label: guessTimeframeLabel(name),
+          compressed,
+        });
+      }
+      setManualShots((prev) =>
+        [...prev, ...additions].slice(
+          0,
+          Math.max(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE - keptExistingCount)
+        )
+      );
     } catch (err) {
       setManualError(err instanceof Error ? err.message : 'Gagal memproses foto.');
     } finally {
@@ -218,28 +319,73 @@ export function AddTradeModal({
   };
 
   const handleManualFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    void processManualImage(file, file.name);
-  };
-
-  const clearManualShot = () => {
-    setManualShot(null);
-    setManualShotName(null);
-    if (existingThumbUrl) {
-      setRemoveExistingShot(true);
-    }
+    const files = Array.from(e.target.files ?? []).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) return;
+    void processManualImages(
+      files,
+      files.map((f) => f.name)
+    );
     if (manualFileInputRef.current) manualFileInputRef.current.value = '';
   };
 
-  const processImportImage = async (file: File | Blob, label?: string) => {
+  const removeDraftManualShot = (localId: string) => {
+    setManualShots((prev) => prev.filter((item) => item.localId !== localId));
+  };
+
+  const updateDraftManualLabel = (localId: string, label: string) => {
+    setManualShots((prev) =>
+      prev.map((item) =>
+        item.localId === localId
+          ? { ...item, label: label.slice(0, BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX) }
+          : item
+      )
+    );
+  };
+
+  const toggleRemoveExistingPhoto = (id: string) => {
+    setExistingPhotos((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, isRemoved: !p.isRemoved } : p))
+    );
+  };
+
+  const updateExistingPhotoLabel = (id: string, label: string) => {
+    setExistingPhotos((prev) =>
+      prev.map((p) =>
+        p.id === id ? { ...p, label: label.slice(0, BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX) } : p
+      )
+    );
+  };
+
+  const processImportImages = async (files: Array<File | Blob>, labels?: string[]) => {
+    if (files.length === 0) return;
     setImportValidationError(null);
     onClearAiError();
+
+    if (remainingImportSlots <= 0) {
+      setImportValidationError(
+        `Maksimal ${BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE} screenshot.`
+      );
+      return;
+    }
+
+    const slice = files.slice(0, remainingImportSlots);
     setIsCompressingImport(true);
     try {
-      const compressed = await compressTradeScreenshot(file);
-      setImportShot(compressed);
-      setImageFileName(label || (file instanceof File ? file.name : 'screenshot-paste.png'));
+      const additions: DraftScreenshotItem[] = [];
+      for (let i = 0; i < slice.length; i += 1) {
+        const file = slice[i];
+        const compressed = await compressTradeScreenshot(file);
+        const name = labels?.[i] || (file instanceof File ? file.name : `screenshot-${Date.now()}.png`);
+        additions.push({
+          localId: `imp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          label: guessTimeframeLabel(name),
+          compressed,
+        });
+      }
+      setImportShots((prev) =>
+        [...prev, ...additions].slice(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE)
+      );
     } catch (err) {
       setImportValidationError(err instanceof Error ? err.message : 'Gagal memproses gambar.');
     } finally {
@@ -248,35 +394,48 @@ export function AddTradeModal({
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    void processImportImage(file, file.name);
+    const files = Array.from(e.target.files ?? []).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) return;
+    void processImportImages(
+      files,
+      files.map((f) => f.name)
+    );
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const clearImportImage = () => {
-    setImportShot(null);
-    setImageFileName(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+  const removeImportShot = (localId: string) => {
+    setImportShots((prev) => prev.filter((item) => item.localId !== localId));
+  };
+
+  const updateImportShotLabel = (localId: string, label: string) => {
+    setImportShots((prev) =>
+      prev.map((item) =>
+        item.localId === localId
+          ? { ...item, label: label.slice(0, BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX) }
+          : item
+      )
+    );
   };
 
   const handleModalPaste = (e: ClipboardEvent<HTMLDivElement>) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const imageFiles: File[] = [];
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       if (item.type.startsWith('image/')) {
         const file = item.getAsFile();
-        if (file) {
-          e.preventDefault();
-          const label = `screenshot-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.png`;
-          if (activeTab === 'manual' || isEditing) {
-            void processManualImage(file, label);
-          } else {
-            void processImportImage(file, label);
-          }
-        }
-        break;
+        if (file) imageFiles.push(file);
       }
+    }
+    if (imageFiles.length === 0) return;
+    e.preventDefault();
+    const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '');
+    const names = imageFiles.map((_, idx) => `paste-${stamp}-${idx + 1}.png`);
+    if (activeTab === 'manual' || isEditing) {
+      void processManualImages(imageFiles, names);
+    } else {
+      void processImportImages(imageFiles, names);
     }
   };
 
@@ -284,10 +443,21 @@ export function AddTradeModal({
     e.preventDefault();
     if (target === 'manual') setIsDraggingManual(false);
     else setIsDraggingImport(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (!file) return;
-    if (target === 'manual') void processManualImage(file, file.name);
-    else void processImportImage(file, file.name);
+    const files = Array.from(e.dataTransfer?.files ?? []).filter((f) =>
+      f.type.startsWith('image/')
+    );
+    if (files.length === 0) return;
+    if (target === 'manual') {
+      void processManualImages(
+        files,
+        files.map((f) => f.name)
+      );
+    } else {
+      void processImportImages(
+        files,
+        files.map((f) => f.name)
+      );
+    }
   };
 
   const handleManualSubmit = async (e: FormEvent) => {
@@ -313,8 +483,8 @@ export function AddTradeModal({
       setManualError(`Masukkan nominal Profit/Loss (${getCurrencyShortLabel(inputCurrency)}) lebih dari 0.`);
       return;
     }
-    if (isCompressingManual) {
-      setManualError('Tunggu proses kompresi screenshot selesai.');
+    if (isCompressingManual || isLoadingExistingPhotos) {
+      setManualError('Tunggu proses screenshot selesai.');
       return;
     }
 
@@ -341,20 +511,28 @@ export function AddTradeModal({
       note: note.trim(),
     };
 
+    const newScreenshotPayloads: ScreenshotPayload[] = manualShots.map((item) => ({
+      mimeType: item.compressed.mimeType,
+      fullDataUrl: item.compressed.fullDataUrl,
+      thumbDataUrl: item.compressed.thumbDataUrl,
+      label: item.label.trim(),
+    }));
+
     if (editingTrade && onSubmitEditTrade) {
-      let screenshotAction: TradeScreenshotAction = { mode: 'keep' };
-      if (manualShot) {
-        screenshotAction = {
-          mode: 'replace',
-          screenshot: {
-            mimeType: manualShot.mimeType,
-            fullDataUrl: manualShot.fullDataUrl,
-            thumbDataUrl: manualShot.thumbDataUrl,
-          },
-        };
-      } else if (removeExistingShot && existingThumbUrl) {
-        screenshotAction = { mode: 'remove' };
-      }
+      const removeIds = existingPhotos.filter((p) => p.isRemoved).map((p) => p.id);
+      const labelUpdates = existingPhotos
+        .filter((p) => !p.isRemoved && p.id !== 'legacy')
+        .map((p) => ({ id: p.id, label: p.label.trim() }));
+
+      const screenshotAction: TradeScreenshotAction =
+        newScreenshotPayloads.length > 0 || removeIds.length > 0 || labelUpdates.length > 0
+          ? {
+              mode: 'sync',
+              add: newScreenshotPayloads,
+              removeIds,
+              labelUpdates,
+            }
+          : { mode: 'keep' };
 
       setIsSavingEdit(true);
       try {
@@ -370,26 +548,21 @@ export function AddTradeModal({
       return;
     }
 
-    const screenshotPayload: ScreenshotPayload | undefined = manualShot
-      ? {
-          mimeType: manualShot.mimeType,
-          fullDataUrl: manualShot.fullDataUrl,
-          thumbDataUrl: manualShot.thumbDataUrl,
-        }
-      : undefined;
-
-    onSubmitManualTrade(payload, screenshotPayload);
+    onSubmitManualTrade(
+      payload,
+      newScreenshotPayloads.length > 0 ? newScreenshotPayloads : undefined
+    );
 
     setMethod('');
     setPnlAmount('');
     setNote('');
-    clearManualShot();
+    setManualShots([]);
     onClose();
   };
 
   const handleImportSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!rawText.trim() && !importShot) {
+    if (!rawText.trim() && importShots.length === 0) {
       setImportValidationError('Tempel catatan hasil trade atau lampirkan screenshot.');
       return;
     }
@@ -399,21 +572,24 @@ export function AddTradeModal({
     }
     setImportValidationError(null);
     onClearAiError();
+    const firstShot = importShots[0];
     const ok = await onSubmitAiImport({
       rawText: rawText.trim(),
-      imageBase64: importShot?.base64ForAi,
-      imageMimeType: importShot?.mimeType,
-      screenshot: importShot
-        ? {
-            mimeType: importShot.mimeType,
-            fullDataUrl: importShot.fullDataUrl,
-            thumbDataUrl: importShot.thumbDataUrl,
-          }
-        : undefined,
+      imageBase64: firstShot?.compressed.base64ForAi,
+      imageMimeType: firstShot?.compressed.mimeType,
+      screenshots:
+        importShots.length > 0
+          ? importShots.map((item) => ({
+              mimeType: item.compressed.mimeType,
+              fullDataUrl: item.compressed.fullDataUrl,
+              thumbDataUrl: item.compressed.thumbDataUrl,
+              label: item.label.trim(),
+            }))
+          : undefined,
     });
     if (ok) {
       setRawText('');
-      clearImportImage();
+      setImportShots([]);
       onClose();
     }
   };
@@ -434,8 +610,6 @@ export function AddTradeModal({
       ? 'Contoh: 10000'
       : 'Contoh: 25000';
 
-  const shownExistingThumb = !manualShot && !removeExistingShot ? existingThumbUrl : null;
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 dark:bg-black/75 p-4"
@@ -452,8 +626,8 @@ export function AddTradeModal({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isEditing
-                ? 'Perbarui detail transaksi, nominal, catatan, atau foto screenshot trade ini.'
-                : 'Masukkan detail transaksi, nominal (IDR / USD / Cent), dan foto screenshot chart.'}
+                ? 'Perbarui detail transaksi, nominal, catatan, atau kelola banyak screenshot chart.'
+                : 'Masukkan detail transaksi dan lampirkan beberapa screenshot chart (H1, M15, M5, dll).'}
             </p>
           </div>
           <button
@@ -680,14 +854,14 @@ export function AddTradeModal({
               />
             </div>
 
-            {/* Screenshot Upload Zone for Manual / Edit Trade */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
+            {/* Multi-Screenshot Upload Zone */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Screenshot / Foto Chart (opsional)
+                  Screenshot / Foto Chart ({totalManualCount}/{BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE})
                 </span>
                 <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                  Pilih file, drag &amp; drop, atau Ctrl+V
+                  Bisa banyak foto (H1, M15, M5, dll) · Ctrl+V / drag &amp; drop
                 </span>
               </div>
               <div
@@ -697,7 +871,7 @@ export function AddTradeModal({
                 }}
                 onDragLeave={() => setIsDraggingManual(false)}
                 onDrop={(e) => handleDrop(e, 'manual')}
-                className={`rounded-lg border border-dashed p-3.5 transition-colors ${
+                className={`rounded-lg border border-dashed p-3.5 space-y-3 transition-colors ${
                   isDraggingManual
                     ? 'border-teal-600 bg-teal-50/60 dark:bg-teal-950/30'
                     : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/50'
@@ -708,101 +882,142 @@ export function AddTradeModal({
                   id="manual-screenshot-upload"
                   type="file"
                   accept="image/*"
+                  multiple
                   onChange={handleManualFileChange}
                   className="sr-only"
                 />
 
+                {isLoadingExistingPhotos && (
+                  <div className="flex items-center justify-center gap-2 py-2 text-xs text-slate-500">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <span>Memuat foto screenshot saat ini...</span>
+                  </div>
+                )}
+
+                {(existingPhotos.length > 0 || manualShots.length > 0) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {existingPhotos.map((p) => (
+                      <div
+                        key={p.id}
+                        className={`flex items-center gap-2.5 p-2 rounded-lg border transition-colors ${
+                          p.isRemoved
+                            ? 'border-rose-300/70 dark:border-rose-900 bg-rose-50/50 dark:bg-rose-950/20 opacity-60'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        <img
+                          src={p.thumbDataUrl}
+                          alt={p.label || 'Screenshot tersimpan'}
+                          className="w-16 h-12 rounded object-cover bg-slate-900 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          {p.id !== 'legacy' ? (
+                            <input
+                              type="text"
+                              value={p.label}
+                              disabled={p.isRemoved}
+                              onChange={(e) => updateExistingPhotoLabel(p.id, e.target.value)}
+                              maxLength={BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX}
+                              placeholder="Label (mis: H1, M15)"
+                              className="w-full px-2 py-1 text-[11px] font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                            />
+                          ) : (
+                            <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                              {p.label || 'Chart'}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleRemoveExistingPhoto(p.id)}
+                            className={`text-[11px] font-medium hover:underline ${
+                              p.isRemoved
+                                ? 'text-teal-700 dark:text-teal-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {p.isRemoved ? 'Batalkan hapus' : 'Hapus foto'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {manualShots.map((item) => (
+                      <div
+                        key={item.localId}
+                        className="flex items-start gap-2.5 p-2 rounded-lg border border-teal-200/80 dark:border-teal-900/70 bg-white dark:bg-slate-900"
+                      >
+                        <img
+                          src={item.compressed.thumbDataUrl}
+                          alt={item.name}
+                          className="w-16 h-12 rounded object-cover bg-slate-900 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={item.label}
+                              onChange={(e) => updateDraftManualLabel(item.localId, e.target.value)}
+                              maxLength={BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX}
+                              placeholder="Timeframe (M15/M5/H1)"
+                              className="w-full px-2 py-1 text-[11px] font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => removeDraftManualShot(item.localId)}
+                              aria-label="Hapus screenshot baru"
+                              className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {TIMEFRAME_PRESETS.slice(0, 6).map((tf) => (
+                              <button
+                                key={tf}
+                                type="button"
+                                onClick={() => updateDraftManualLabel(item.localId, tf)}
+                                className={`px-1.5 py-0.5 text-[9px] font-mono rounded border transition-colors ${
+                                  item.label.toUpperCase() === tf
+                                    ? 'bg-teal-600 border-teal-600 text-white'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-teal-500'
+                                }`}
+                              >
+                                {tf}
+                              </button>
+                            ))}
+                            <span className="text-[10px] font-mono text-slate-400 ml-auto">
+                              {formatKb(item.compressed.fullDataUrl)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {isCompressingManual ? (
-                  <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center justify-center gap-2 py-2 text-xs text-slate-500 dark:text-slate-400">
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>Mengompres screenshot agar ringan di riwayat...</span>
+                    <span>Mengompres screenshot...</span>
                   </div>
-                ) : manualShot ? (
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={manualShot.thumbDataUrl}
-                      alt="Pratinjau screenshot trade"
-                      className="w-24 h-16 rounded-md border border-slate-200 dark:border-slate-700 object-cover bg-slate-900 shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
-                        {manualShotName || 'Screenshot baru terlampir'}
-                      </p>
-                      <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
-                        Ukuran simpan: {formatKb(manualShot.fullDataUrl)} · Thumbnail siap ditampilkan di riwayat
-                      </p>
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <label
-                          htmlFor="manual-screenshot-upload"
-                          className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                        >
-                          Ganti foto
-                        </label>
-                        <button
-                          type="button"
-                          onClick={clearManualShot}
-                          className="text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline"
-                        >
-                          Hapus
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ) : shownExistingThumb ? (
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={shownExistingThumb}
-                      alt="Screenshot trade saat ini"
-                      className="w-24 h-16 rounded-md border border-slate-200 dark:border-slate-700 object-cover bg-slate-900 shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
-                        Foto screenshot saat ini
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        Biarkan seperti ini atau pilih foto baru untuk mengganti.
-                      </p>
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <label
-                          htmlFor="manual-screenshot-upload"
-                          className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                        >
-                          Ganti foto
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setRemoveExistingShot(true)}
-                          className="text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline"
-                        >
-                          Hapus foto
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 py-2.5">
+                ) : remainingManualSlots > 0 ? (
+                  <div className="flex justify-center py-1">
                     <label
                       htmlFor="manual-screenshot-upload"
-                      className="flex items-center gap-2.5 cursor-pointer text-xs text-slate-600 dark:text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 transition-colors"
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-teal-700 dark:hover:text-teal-400 hover:border-teal-400 transition-colors"
                     >
-                      <ImagePlus className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
+                      <ImagePlus className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>
-                        <strong className="font-semibold text-slate-800 dark:text-slate-200">
-                          Klik untuk pilih foto screenshot
-                        </strong>{' '}
-                        atau tempel (Ctrl+V) langsung di sini
+                        {totalManualCount > 0
+                          ? `Tambah Screenshot Lagi (sisa ${remainingManualSlots})`
+                          : 'Pilih Foto Screenshot (bisa lebih dari 1)'}
                       </span>
                     </label>
-                    {removeExistingShot && existingThumbUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setRemoveExistingShot(false)}
-                        className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline"
-                      >
-                        Batalkan hapus foto
-                      </button>
-                    )}
                   </div>
+                ) : (
+                  <p className="text-center text-[11px] text-slate-500 dark:text-slate-400">
+                    Batas maksimal {BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE} screenshot tercapai.
+                  </p>
                 )}
               </div>
             </div>
@@ -827,7 +1042,7 @@ export function AddTradeModal({
               </button>
               <button
                 type="submit"
-                disabled={isCompressingManual || isSavingEdit}
+                disabled={isCompressingManual || isSavingEdit || isLoadingExistingPhotos}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 {isSavingEdit ? (
@@ -880,7 +1095,7 @@ export function AddTradeModal({
               }}
               onDragLeave={() => setIsDraggingImport(false)}
               onDrop={(e) => handleDrop(e, 'import')}
-              className={`rounded-lg border border-dashed p-3.5 transition-colors ${
+              className={`rounded-lg border border-dashed p-3.5 space-y-3 transition-colors ${
                 isDraggingImport
                   ? 'border-teal-600 bg-teal-50/60 dark:bg-teal-950/30'
                   : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/50'
@@ -893,6 +1108,7 @@ export function AddTradeModal({
                     id="import-screenshot-upload"
                     type="file"
                     accept="image/*"
+                    multiple
                     onChange={handleFileChange}
                     className="sr-only"
                   />
@@ -901,26 +1117,13 @@ export function AddTradeModal({
                     className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                   >
                     <ImagePlus className="w-4 h-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
-                    Lampirkan Screenshot
+                    Lampirkan Screenshot ({importShots.length}/{BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE})
                   </label>
                   {isCompressingImport && (
                     <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
                       <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                       Mengompres...
                     </span>
-                  )}
-                  {imageFileName && !isCompressingImport && (
-                    <div className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
-                      <span className="truncate max-w-[160px]">{imageFileName}</span>
-                      <button
-                        type="button"
-                        onClick={clearImportImage}
-                        aria-label="Hapus screenshot"
-                        className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 rounded shrink-0"
-                      >
-                        <X className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
                   )}
                 </div>
 
@@ -934,16 +1137,38 @@ export function AddTradeModal({
                 </button>
               </div>
 
-              {importShot && (
-                <div className="mt-3 flex items-center gap-3">
-                  <img
-                    src={importShot.fullDataUrl}
-                    alt="Pratinjau screenshot impor"
-                    className="max-h-40 rounded-lg border border-slate-200 dark:border-slate-700 object-contain bg-slate-900"
-                  />
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Foto ini juga akan ikut tersimpan dan nampak di riwayat jurnal ({formatKb(importShot.fullDataUrl)}).
-                  </p>
+              {importShots.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {importShots.map((item) => (
+                    <div
+                      key={item.localId}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-1"
+                    >
+                      <div className="relative">
+                        <img
+                          src={item.compressed.thumbDataUrl}
+                          alt={item.name}
+                          className="w-full h-16 rounded object-cover bg-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeImportShot(item.localId)}
+                          aria-label="Hapus screenshot"
+                          className="absolute top-1 right-1 p-0.5 rounded bg-slate-950/75 text-white hover:bg-rose-600"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={item.label}
+                        onChange={(e) => updateImportShotLabel(item.localId, e.target.value)}
+                        maxLength={BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX}
+                        placeholder="Label (H1/M15)"
+                        className="w-full px-1.5 py-0.5 text-[10px] font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

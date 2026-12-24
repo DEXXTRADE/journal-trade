@@ -3,25 +3,37 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { Loader2, RefreshCw, RotateCcw, Send, Sparkles } from 'lucide-react';
+import { ImagePlus, Loader2, RefreshCw, RotateCcw, Send, Sparkles, X } from 'lucide-react';
 import type {
   AiChatMessage,
+  AiImageAttachment,
   DailyNote,
   DashboardSummary,
   DisplayCurrency,
   FinancialGoal,
   TodayPerformance,
 } from '../types/journal';
+import { compressTradeScreenshot } from '../utils/imageCompressor';
 import {
+  BLUEPRINT_LIMITS,
   computeGoalProgress,
   formatIdr,
   formatMoney,
   getCurrencyShortLabel,
 } from '../utils/tradingEngine';
+
+export interface PendingAiAttachments {
+  nonce: number;
+  images: AiImageAttachment[];
+  suggestedPrompt: string;
+}
 
 interface AiMentorSectionProps {
   messages: AiChatMessage[];
@@ -31,8 +43,26 @@ interface AiMentorSectionProps {
   notes: DailyNote[];
   displayCurrency: DisplayCurrency;
   usdToIdrRate: number;
+  pendingAttachments?: PendingAiAttachments | null;
+  onConsumePendingAttachments?: () => void;
   onSaveMessage: (role: 'user' | 'model', text: string) => Promise<void>;
   onClearMessages: () => Promise<void>;
+}
+
+const TIMEFRAME_PRESETS = ['H4', 'H1', 'M30', 'M15', 'M5', 'M1'] as const;
+
+function guessTimeframeLabel(filename: string): string {
+  const upper = filename.toUpperCase();
+  const match = /\b(D1|W1|H4|H2|H1|M30|M15|M5|M3|M1|ENTRY|EXIT|TP|SL)\b/.exec(upper);
+  if (match) return match[1].slice(0, BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX);
+  return '';
+}
+
+function buildMessageWithPhotoSummary(question: string, images: AiImageAttachment[]): string {
+  if (images.length === 0) return question;
+  const labels = images.map((img, i) => img.label.trim() || `Chart ${i + 1}`).join(', ');
+  const prefix = `[Lampiran foto: ${labels}]`;
+  return question ? `${prefix}\n${question}` : prefix;
 }
 
 const SUGGESTED_PROMPTS = [
@@ -106,22 +136,139 @@ export function AiMentorSection({
   notes,
   displayCurrency,
   usdToIdrRate,
+  pendingAttachments,
+  onConsumePendingAttachments,
   onSaveMessage,
   onClearMessages,
 }: AiMentorSectionProps) {
   const [streamingText, setStreamingText] = useState('');
   const [optimisticUserText, setOptimisticUserText] = useState<string | null>(null);
+  const [optimisticUserThumbs, setOptimisticUserThumbs] = useState<string[]>([]);
   const [inputValue, setInputValue] = useState('');
+  const [attachments, setAttachments] = useState<AiImageAttachment[]>([]);
+  const [isCompressingImages, setIsCompressingImages] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [lastFailedQuestion, setLastFailedQuestion] = useState<string | null>(null);
+  const [lastFailedRequest, setLastFailedRequest] = useState<{
+    question: string;
+    images: AiImageAttachment[];
+  } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastConsumedNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, streamingText, isLoading]);
+
+  useEffect(() => {
+    if (!pendingAttachments) return;
+    if (lastConsumedNonceRef.current === pendingAttachments.nonce) return;
+    lastConsumedNonceRef.current = pendingAttachments.nonce;
+    setAttachments(pendingAttachments.images.slice(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE));
+    if (pendingAttachments.suggestedPrompt) {
+      setInputValue(pendingAttachments.suggestedPrompt);
+    }
+    setErrorMsg(null);
+    onConsumePendingAttachments?.();
+  }, [pendingAttachments, onConsumePendingAttachments]);
+
+  const appendImageFiles = async (files: File[]) => {
+    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) return;
+
+    const slotsLeft = Math.max(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE - attachments.length);
+    if (slotsLeft <= 0) {
+      setErrorMsg(
+        `Maksimal ${BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE} screenshot per pertanyaan.`
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsCompressingImages(true);
+    try {
+      const nextItems: AiImageAttachment[] = [];
+      for (let i = 0; i < Math.min(slotsLeft, imageFiles.length); i += 1) {
+        const file = imageFiles[i];
+        const compressed = await compressTradeScreenshot(file);
+        nextItems.push({
+          id: `ai-img-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          label: guessTimeframeLabel(file.name),
+          mimeType: compressed.mimeType,
+          base64: compressed.base64ForAi,
+          previewUrl: compressed.thumbDataUrl || compressed.fullDataUrl,
+        });
+      }
+      setAttachments((prev) =>
+        [...prev, ...nextItems].slice(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE)
+      );
+      if (imageFiles.length > slotsLeft) {
+        setErrorMsg(
+          `Hanya ${slotsLeft} gambar pertama yang ditambahkan (maksimal ${BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE} foto).`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memproses screenshot.');
+    } finally {
+      setIsCompressingImages(false);
+    }
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length > 0) {
+      void appendImageFiles(files);
+    }
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const pastedImages: File[] = [];
+    for (const item of items) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) pastedImages.push(file);
+      }
+    }
+    if (pastedImages.length > 0) {
+      e.preventDefault();
+      void appendImageFiles(pastedImages);
+    }
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length > 0) {
+      void appendImageFiles(files);
+    }
+  };
+
+  const handleUpdateAttachmentLabel = (id: string, label: string) => {
+    const safeLabel = label.slice(0, BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX);
+    setAttachments((prev) => prev.map((img) => (img.id === id ? { ...img, label: safeLabel } : img)));
+  };
+
+  const handleRemoveAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((img) => img.id !== id));
+  };
 
   const contextPayload = useMemo(() => {
     const money = (idr: number, showPlus = false) =>
@@ -205,13 +352,27 @@ export function AiMentorSection({
     };
   }, [overallSummary, todayStats, goals, notes, displayCurrency, usdToIdrRate]);
 
-  const sendQuestion = async (rawQuestion: string, skipSavingUserMsg = false) => {
+  const sendQuestion = async (
+    rawQuestion: string,
+    options?: { skipSavingUserMsg?: boolean; imagesOverride?: AiImageAttachment[] }
+  ) => {
     const question = rawQuestion.trim();
-    if (!question || isLoading) return;
+    const sentImages = options?.imagesOverride ?? attachments;
+    const skipSavingUserMsg = Boolean(options?.skipSavingUserMsg);
+
+    if ((!question && sentImages.length === 0) || isLoading || isCompressingImages) return;
+
+    const effectivePrompt =
+      question ||
+      'Analisa screenshot chart trading terlampir secara menyeluruh (keselarasan timeframe, struktur, area penting, kualitas entry, SL/TP & risiko, serta evaluasi singkat).';
+    const savedDisplayText = buildMessageWithPhotoSummary(effectivePrompt, sentImages);
 
     setErrorMsg(null);
-    setLastFailedQuestion(null);
-    setInputValue('');
+    setLastFailedRequest(null);
+    if (!options?.imagesOverride) {
+      setInputValue('');
+      setAttachments([]);
+    }
     setStreamingText('');
     setIsLoading(true);
 
@@ -219,27 +380,30 @@ export function AiMentorSection({
     const isDuplicateUnanswered =
       Boolean(lastSavedMsg) &&
       lastSavedMsg.role === 'user' &&
-      lastSavedMsg.text.trim() === question;
+      lastSavedMsg.text.trim() === savedDisplayText.trim();
 
     if (!skipSavingUserMsg && !isDuplicateUnanswered) {
-      setOptimisticUserText(question);
+      setOptimisticUserText(savedDisplayText);
+      setOptimisticUserThumbs(sentImages.map((img) => img.previewUrl));
       try {
-        await onSaveMessage('user', question);
+        await onSaveMessage('user', savedDisplayText);
         setOptimisticUserText(null);
+        setOptimisticUserThumbs([]);
       } catch {
         // Keep optimistic message visible while continuing to answer
       }
     }
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
+    const timeoutMs = sentImages.length > 0 ? 45000 : 35000;
+    const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const priorHistory = messages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
       while (
         priorHistory.length > 0 &&
         priorHistory[priorHistory.length - 1].role === 'user' &&
-        priorHistory[priorHistory.length - 1].text.trim() === question
+        priorHistory[priorHistory.length - 1].text.trim() === savedDisplayText.trim()
       ) {
         priorHistory.pop();
       }
@@ -248,9 +412,14 @@ export function AiMentorSection({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          question,
+          question: effectivePrompt,
           history: priorHistory,
           context: contextPayload,
+          images: sentImages.map((img) => ({
+            mimeType: img.mimeType,
+            base64: img.base64,
+            label: img.label,
+          })),
         }),
         signal: controller.signal,
       });
@@ -338,11 +507,12 @@ export function AiMentorSection({
           ? err.message
           : 'Gagal menghubungi server AI.'
       );
-      setLastFailedQuestion(question);
+      setLastFailedRequest({ question: effectivePrompt, images: sentImages });
       setStreamingText('');
     } finally {
       window.clearTimeout(timeoutId);
       setOptimisticUserText(null);
+      setOptimisticUserThumbs([]);
       setIsLoading(false);
     }
   };
@@ -363,7 +533,7 @@ export function AiMentorSection({
     if (isLoading || isClearing) return;
     setIsClearing(true);
     setErrorMsg(null);
-    setLastFailedQuestion(null);
+    setLastFailedRequest(null);
     setStreamingText('');
     try {
       await onClearMessages();
@@ -408,7 +578,11 @@ export function AiMentorSection({
             <strong className="text-slate-700 dark:text-slate-200">
               {notes.length} catatan harian
             </strong>
-            .
+            . Bisa lampirkan hingga{' '}
+            <strong className="text-slate-700 dark:text-slate-200">
+              {BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE} screenshot chart
+            </strong>{' '}
+            (H4, H1, M15, M5) untuk analisa visual.
           </p>
         </div>
 
@@ -505,7 +679,19 @@ export function AiMentorSection({
 
             {optimisticUserText && (
               <div className="flex justify-end">
-                <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-sm px-4 py-3 bg-teal-700 dark:bg-teal-600 text-white">
+                <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-sm px-4 py-3 bg-teal-700 dark:bg-teal-600 text-white space-y-2">
+                  {optimisticUserThumbs.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {optimisticUserThumbs.map((thumb, idx) => (
+                        <img
+                          key={idx}
+                          src={thumb}
+                          alt={`Chart ${idx + 1}`}
+                          className="w-16 h-12 object-cover rounded-md border border-white/25 bg-slate-900"
+                        />
+                      ))}
+                    </div>
+                  )}
                   <p className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
                     {optimisticUserText}
                   </p>
@@ -530,7 +716,7 @@ export function AiMentorSection({
                 className="w-3.5 h-3.5 animate-spin text-teal-600 dark:text-teal-400"
                 aria-hidden="true"
               />
-              <span>Menganalisis data jurnal tradingmu...</span>
+              <span>Menganalisis data jurnal trading &amp; chart...</span>
             </div>
           </div>
         )}
@@ -541,11 +727,16 @@ export function AiMentorSection({
             className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300"
           >
             <span>{errorMsg}</span>
-            {lastFailedQuestion && (
+            {lastFailedRequest && (
               <button
                 type="button"
                 disabled={isLoading}
-                onClick={() => void sendQuestion(lastFailedQuestion, true)}
+                onClick={() =>
+                  void sendQuestion(lastFailedRequest.question, {
+                    skipSavingUserMsg: true,
+                    imagesOverride: lastFailedRequest.images,
+                  })
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-md transition-colors shrink-0"
               >
                 <RefreshCw className="w-3 h-3" aria-hidden="true" />
@@ -558,37 +749,137 @@ export function AiMentorSection({
         <div ref={bottomRef} />
       </div>
 
-      {/* Input Composer */}
+      {/* Input Composer with Multi-Screenshot Attachments */}
       <form
         onSubmit={handleSubmit}
-        className="px-5 py-4 border-t border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#111827] flex items-end gap-2.5"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`px-5 py-3.5 border-t border-slate-200/90 dark:border-slate-800 transition-colors space-y-2.5 ${
+          isDragging
+            ? 'bg-teal-50/70 dark:bg-teal-950/30'
+            : 'bg-white dark:bg-[#111827]'
+        }`}
       >
-        <label htmlFor="ai-mentor-input" className="sr-only">
-          Pertanyaan untuk AI Analis
-        </label>
-        <textarea
-          id="ai-mentor-input"
-          rows={1}
-          value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          maxLength={2000}
-          placeholder="Tanya AI soal hasil trading, metode, risiko, atau targetmu..."
-          className="flex-1 min-h-[42px] max-h-32 px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-600 resize-none"
-        />
-        <button
-          type="submit"
-          disabled={isLoading || !inputValue.trim()}
-          aria-label="Kirim pertanyaan ke AI"
-          className="inline-flex items-center justify-center gap-1.5 h-[42px] px-4 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-50 rounded-xl transition-colors shrink-0"
-        >
-          {isLoading ? (
-            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-          ) : (
-            <Send className="w-4 h-4" aria-hidden="true" />
-          )}
-          <span className="hidden sm:inline">Kirim</span>
-        </button>
+        {attachments.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {attachments.map((img, idx) => (
+              <div
+                key={img.id}
+                className="flex flex-col gap-1 p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 w-[124px]"
+              >
+                <div className="relative rounded-md overflow-hidden bg-slate-900">
+                  <img
+                    src={img.previewUrl}
+                    alt={img.label || `Chart ${idx + 1}`}
+                    className="w-full h-14 object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveAttachment(img.id)}
+                    aria-label={`Hapus foto ${idx + 1}`}
+                    className="absolute top-1 right-1 p-0.5 rounded-full bg-slate-950/80 text-white hover:bg-rose-600 transition-colors"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={img.label}
+                  onChange={(e) => handleUpdateAttachmentLabel(img.id, e.target.value)}
+                  placeholder={`Label #${idx + 1}`}
+                  maxLength={BLUEPRINT_LIMITS.SCREENSHOT_LABEL_MAX}
+                  className="w-full px-1.5 py-0.5 text-[10px] font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-teal-500"
+                />
+                <div className="flex flex-wrap gap-0.5">
+                  {TIMEFRAME_PRESETS.map((tf) => (
+                    <button
+                      key={tf}
+                      type="button"
+                      onClick={() => handleUpdateAttachmentLabel(img.id, tf)}
+                      className={`px-1 py-0.5 text-[9px] font-mono rounded transition-colors ${
+                        img.label === tf
+                          ? 'bg-teal-600 text-white'
+                          : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-teal-100 dark:hover:bg-teal-900/60'
+                      }`}
+                    >
+                      {tf}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-end gap-2">
+          <input
+            ref={fileInputRef}
+            id="ai-mentor-image-input"
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handleFileChange}
+            className="sr-only"
+          />
+          <button
+            type="button"
+            disabled={
+              isLoading ||
+              isCompressingImages ||
+              attachments.length >= BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE
+            }
+            onClick={() => fileInputRef.current?.click()}
+            title={`Lampirkan screenshot chart (${attachments.length}/${BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE})`}
+            aria-label="Lampirkan screenshot chart"
+            className="inline-flex items-center justify-center gap-1 h-[42px] px-3 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 rounded-xl transition-colors shrink-0"
+          >
+            {isCompressingImages ? (
+              <Loader2 className="w-4 h-4 animate-spin text-teal-600 dark:text-teal-400" aria-hidden="true" />
+            ) : (
+              <ImagePlus className="w-4 h-4 text-teal-700 dark:text-teal-400" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline font-mono text-[11px]">
+              {attachments.length}/{BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE}
+            </span>
+          </button>
+
+          <label htmlFor="ai-mentor-input" className="sr-only">
+            Pertanyaan untuk AI Analis
+          </label>
+          <textarea
+            id="ai-mentor-input"
+            rows={1}
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            maxLength={2000}
+            placeholder={
+              attachments.length > 0
+                ? 'Tulis fokus analisa (opsional) atau langsung Kirim...'
+                : 'Tanya AI soal hasil trading atau paste/upload screenshot chart (H1, M15, M5)...'
+            }
+            className="flex-1 min-h-[42px] max-h-32 px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-600 resize-none"
+          />
+          <button
+            type="submit"
+            disabled={isLoading || isCompressingImages || (!inputValue.trim() && attachments.length === 0)}
+            aria-label="Kirim pertanyaan ke AI"
+            className="inline-flex items-center justify-center gap-1.5 h-[42px] px-4 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-50 rounded-xl transition-colors shrink-0"
+          >
+            {isLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Send className="w-4 h-4" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">Kirim</span>
+          </button>
+        </div>
+
+        <p className="text-[10px] text-slate-400 dark:text-slate-500">
+          Tips: Bisa upload banyak screenshot sekaligus, drag &amp; drop, atau tempel (Ctrl+V) chart H4/H1/M15/M5. Foto hanya dianalisa langsung dan tidak memenuhi riwayat chat.
+        </p>
       </form>
     </section>
   );

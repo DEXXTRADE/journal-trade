@@ -143,6 +143,10 @@
           "maxLength": 24000,
           "description": "Compact compressed thumbnail data URL (image/webp, image/jpeg, or image/png) shown in the journal history table."
         },
+        "screenshotCount": {
+          "type": "integer",
+          "description": "Total number of screenshots attached to this trade (0 to 20)."
+        },
         "clientCreatedAt": {
           "type": "string",
           "minLength": 1,
@@ -213,6 +217,82 @@
         }
       },
       "required": ["journalId", "tradeId", "mimeType", "imageDataUrl", "createdAt", "updatedAt"]
+    },
+    "TradePhoto": {
+      "title": "TradePhoto",
+      "description": "Individual chart screenshot belonging to a trade (supports multiple timeframes like H1, M15, M5 per trade).",
+      "type": "object",
+      "properties": {
+        "journalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the parent journal ('main')."
+        },
+        "tradeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the parent trade document."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24,
+          "description": "Optional timeframe or caption label (e.g., H1, M15, M5, Entry, Exit)."
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/webp", "image/jpeg", "image/png"],
+          "description": "MIME type of the compressed screenshot image."
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 22,
+          "maxLength": 450000,
+          "description": "Compressed image data URL stored for full-size viewing and AI visual analysis."
+        },
+        "thumbDataUrl": {
+          "type": "string",
+          "minLength": 22,
+          "maxLength": 24000,
+          "description": "Compact compressed thumbnail data URL."
+        },
+        "order": {
+          "type": "integer",
+          "description": "Display order index of the screenshot (0 to 20)."
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "ISO timestamp string for deterministic ordering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the screenshot was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the screenshot was last updated."
+        }
+      },
+      "required": [
+        "journalId",
+        "tradeId",
+        "label",
+        "mimeType",
+        "imageDataUrl",
+        "thumbDataUrl",
+        "order",
+        "clientCreatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "CashflowEntry": {
       "title": "CashflowEntry",
@@ -505,7 +585,11 @@
     },
     "/journals/{journalId}/screenshots/{tradeId}": {
       "schema": { "$ref": "#/entities/TradeScreenshot" },
-      "description": "Stores compressed full-resolution screenshots linked to trades by tradeId."
+      "description": "Legacy single compressed screenshot linked to trades by tradeId."
+    },
+    "/journals/{journalId}/tradePhotos/{photoId}": {
+      "schema": { "$ref": "#/entities/TradePhoto" },
+      "description": "Stores multiple chart screenshots per trade (e.g., H1, M15, M5) for gallery viewing and AI visual analysis."
     },
     "/journals/{journalId}/cashflows/{cashflowId}": {
       "schema": { "$ref": "#/entities/CashflowEntry" },

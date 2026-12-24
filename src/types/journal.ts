@@ -18,7 +18,27 @@ export interface TradeEntry {
   note: string;
   hasScreenshot?: boolean;
   screenshotThumb?: string;
+  screenshotCount?: number;
   createdAt: string;
+}
+
+export interface TradePhoto {
+  id: string;
+  tradeId: string;
+  label: string;
+  mimeType: 'image/webp' | 'image/jpeg' | 'image/png';
+  imageDataUrl: string;
+  thumbDataUrl: string;
+  order: number;
+  createdAt: string;
+}
+
+export interface AiImageAttachment {
+  id: string;
+  label: string;
+  mimeType: 'image/webp' | 'image/jpeg' | 'image/png';
+  base64: string;
+  previewUrl: string;
 }
 
 export interface CashflowEntry {

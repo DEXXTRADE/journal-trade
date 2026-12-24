@@ -20,7 +20,7 @@ interface JournalLogTableProps {
   onRequestDeleteTrade: (row: ComputedTradeRow) => void;
   onOpenAddModal: () => void;
   onOpenScreenshot: (row: ComputedTradeRow) => void;
-  onQuickAttachScreenshot: (tradeId: string, screenshot: ScreenshotPayload) => Promise<void>;
+  onQuickAttachScreenshots: (tradeId: string, screenshots: ScreenshotPayload[]) => Promise<void>;
 }
 
 type OutcomeFilter = 'ALL' | TradeOutcome;
@@ -36,7 +36,7 @@ export function JournalLogTable({
   onRequestDeleteTrade,
   onOpenAddModal,
   onOpenScreenshot,
-  onQuickAttachScreenshot,
+  onQuickAttachScreenshots,
 }: JournalLogTableProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('ALL');
@@ -77,19 +77,24 @@ export function JournalLogTable({
   };
 
   const handleQuickFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []).filter((f) => f.type.startsWith('image/'));
     const tradeId = targetTradeIdRef.current;
-    if (!file || !tradeId) return;
+    if (files.length === 0 || !tradeId) return;
 
     setUploadError(null);
     setUploadingTradeId(tradeId);
     try {
-      const compressed = await compressTradeScreenshot(file);
-      await onQuickAttachScreenshot(tradeId, {
-        mimeType: compressed.mimeType,
-        fullDataUrl: compressed.fullDataUrl,
-        thumbDataUrl: compressed.thumbDataUrl,
-      });
+      const compressedList: ScreenshotPayload[] = [];
+      for (const file of files.slice(0, 6)) {
+        const compressed = await compressTradeScreenshot(file);
+        compressedList.push({
+          mimeType: compressed.mimeType,
+          fullDataUrl: compressed.fullDataUrl,
+          thumbDataUrl: compressed.thumbDataUrl,
+          label: '',
+        });
+      }
+      await onQuickAttachScreenshots(tradeId, compressedList);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Gagal mengunggah foto trade.');
     } finally {
@@ -137,7 +142,11 @@ export function JournalLogTable({
           formatCsvNum(r.pnlIdr),
           formatCsvNum(r.endingBalanceIdr),
           r.pnlIdr,
-          r.hasScreenshot ? 'Ada' : 'Tidak',
+          r.hasScreenshot
+            ? (r.screenshotCount ?? 1) > 1
+              ? `Ada (${r.screenshotCount})`
+              : 'Ada'
+            : 'Tidak',
           r.note,
         ]
           .map(escapeCell)
@@ -162,6 +171,7 @@ export function JournalLogTable({
         ref={quickFileInputRef}
         type="file"
         accept="image/*"
+        multiple
         onChange={handleQuickFileChange}
         className="sr-only"
         aria-label="Unggah foto screenshot trade"
@@ -332,8 +342,8 @@ export function JournalLogTable({
                         <button
                           type="button"
                           onClick={() => onOpenScreenshot(row)}
-                          aria-label={`Lihat screenshot trade #${row.no} ${row.pair}`}
-                          title="Klik untuk memperbesar screenshot"
+                          aria-label={`Lihat ${row.screenshotCount ?? 1} screenshot trade #${row.no} ${row.pair}`}
+                          title={`Klik untuk lihat ${row.screenshotCount ?? 1} screenshot`}
                           className="group relative block w-14 h-10 rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 hover:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/40 transition-all"
                         >
                           <img
@@ -341,6 +351,11 @@ export function JournalLogTable({
                             alt={`Screenshot #${row.no} ${row.pair}`}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-150"
                           />
+                          {(row.screenshotCount ?? 1) > 1 && (
+                            <span className="absolute bottom-0.5 right-0.5 px-1 py-0.2 bg-slate-950/85 text-white text-[10px] font-mono font-bold rounded leading-tight">
+                              {row.screenshotCount}
+                            </span>
+                          )}
                         </button>
                       ) : (
                         <button

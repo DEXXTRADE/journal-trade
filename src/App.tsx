@@ -28,19 +28,19 @@ import {
   addDailyNoteInDb,
   addGoalInDb,
   addTradeInDb,
+  addTradePhotosInDb,
   attachOrReplaceGoalPhotoInDb,
-  attachTradeScreenshotInDb,
   batchAddTradesInDb,
   clearAiMessagesInDb,
   deleteCashflowInDb,
   deleteDailyNoteInDb,
   deleteGoalInDb,
   deleteTradeInDb,
+  deleteTradePhotoInDb,
   ensureJournalSettings,
   getGoalPhotoFromDb,
-  getTradeScreenshotFromDb,
+  getTradePhotosFromDb,
   removeGoalPhotoInDb,
-  removeTradeScreenshotInDb,
   subscribeAiMessages,
   subscribeCashflows,
   subscribeDailyNotes,
@@ -62,7 +62,7 @@ import {
 import { AddGoalModal } from './components/AddGoalModal';
 import { AddNoteModal } from './components/AddNoteModal';
 import { AddTradeModal } from './components/AddTradeModal';
-import { AiMentorSection } from './components/AiMentorSection';
+import { AiMentorSection, type PendingAiAttachments } from './components/AiMentorSection';
 import { CapitalModal } from './components/CapitalModal';
 import { CircuitBreakerBanner } from './components/CircuitBreakerBanner';
 import { ConfirmDeleteGoalModal } from './components/ConfirmDeleteGoalModal';
@@ -81,6 +81,7 @@ import { SecurityLockModal } from './components/SecurityLockModal';
 import { isAccessLockConfigured, type AccessLockConfig } from './utils/accessLock';
 import type {
   AiChatMessage,
+  AiImageAttachment,
   CashflowEntry,
   ComputedTradeRow,
   DailyNote,
@@ -92,6 +93,7 @@ import type {
   TradeDirection,
   TradeEntry,
   TradeOutcome,
+  TradePhoto,
   TradingSession,
 } from './types/journal';
 import {
@@ -160,9 +162,9 @@ export default function App() {
   const [isImportingAi, setIsImportingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
-  // Screenshot lightbox & cache state
+  // Multi-screenshot gallery lightbox & cache state
   const [activeScreenshotTradeId, setActiveScreenshotTradeId] = useState<string | null>(null);
-  const [screenshotCache, setScreenshotCache] = useState<Record<string, string>>({});
+  const [tradePhotosCache, setTradePhotosCache] = useState<Record<string, TradePhoto[]>>({});
   const [isLoadingScreenshot, setIsLoadingScreenshot] = useState(false);
   const [screenshotLoadError, setScreenshotLoadError] = useState<string | null>(null);
 
@@ -184,8 +186,11 @@ export default function App() {
   const [deleteTargetNote, setDeleteTargetNote] = useState<DailyNote | null>(null);
   const [isDeletingNote, setIsDeletingNote] = useState(false);
 
-  // Persisted AI Analis chat messages
+  // Persisted AI Analis chat messages & one-click trade screenshot handoff
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
+  const [pendingAiAttachments, setPendingAiAttachments] = useState<PendingAiAttachments | null>(
+    null
+  );
 
   // Synced PIN / password access lock (unlock state strictly in memory — never persisted)
   const [isSettingsReady, setIsSettingsReady] = useState(false);
@@ -281,7 +286,8 @@ export default function App() {
       setGoals([]);
       setNotes([]);
       setAiMessages([]);
-      setScreenshotCache({});
+      setPendingAiAttachments(null);
+      setTradePhotosCache({});
       setGoalPhotoCache({});
       setActiveScreenshotTradeId(null);
       setActiveGoalPhotoId(null);
@@ -462,10 +468,10 @@ export default function App() {
 
   const handleAddManualTrade = async (
     tradeData: Omit<TradeEntry, 'id' | 'createdAt'>,
-    screenshot?: ScreenshotPayload
+    screenshots?: ScreenshotPayload[]
   ) => {
     try {
-      await addTradeInDb(tradeData, screenshot);
+      await addTradeInDb(tradeData, screenshots);
     } catch (err) {
       setFatalSyncError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -475,7 +481,7 @@ export default function App() {
     rawText: string;
     imageBase64?: string;
     imageMimeType?: string;
-    screenshot?: ScreenshotPayload;
+    screenshots?: ScreenshotPayload[];
   }): Promise<boolean> => {
     setIsImportingAi(true);
     setAiError(null);
@@ -533,7 +539,7 @@ export default function App() {
         }
       );
 
-      await batchAddTradesInDb(newTrades, payload.screenshot);
+      await batchAddTradesInDb(newTrades, payload.screenshots);
       return true;
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'Gagal menghubungi server.');
@@ -543,41 +549,76 @@ export default function App() {
     }
   };
 
+  const handleLoadTradePhotos = async (
+    tradeId: string,
+    legacyThumb?: string
+  ): Promise<TradePhoto[]> => {
+    const photos = await getTradePhotosFromDb(tradeId, legacyThumb);
+    setTradePhotosCache((prev) => ({ ...prev, [tradeId]: photos }));
+    return photos;
+  };
+
   const handleOpenScreenshot = async (row: ComputedTradeRow) => {
     setActiveScreenshotTradeId(row.id);
     setScreenshotLoadError(null);
-    if (screenshotCache[row.id]) return;
+    if (tradePhotosCache[row.id] && tradePhotosCache[row.id].length > 0) return;
 
     setIsLoadingScreenshot(true);
     try {
-      const fullUrl = await getTradeScreenshotFromDb(row.id);
-      if (fullUrl) {
-        setScreenshotCache((prev) => ({ ...prev, [row.id]: fullUrl }));
-      }
+      const photos = await getTradePhotosFromDb(row.id, row.screenshotThumb);
+      setTradePhotosCache((prev) => ({ ...prev, [row.id]: photos }));
     } catch (err) {
       setScreenshotLoadError(
-        err instanceof Error ? err.message : 'Gagal memuat screenshot resolusi penuh.'
+        err instanceof Error ? err.message : 'Gagal memuat galeri screenshot.'
       );
     } finally {
       setIsLoadingScreenshot(false);
     }
   };
 
-  const handleAttachOrReplaceScreenshot = async (
+  const handleAddTradePhotos = async (
     tradeId: string,
-    screenshot: ScreenshotPayload
+    screenshots: ScreenshotPayload[]
   ) => {
-    await attachTradeScreenshotInDb(tradeId, screenshot);
-    setScreenshotCache((prev) => ({ ...prev, [tradeId]: screenshot.fullDataUrl }));
+    const legacyThumb =
+      journalState.trades.find((t) => t.id === tradeId)?.screenshotThumb ?? undefined;
+    const updated = await addTradePhotosInDb(tradeId, screenshots, legacyThumb);
+    setTradePhotosCache((prev) => ({ ...prev, [tradeId]: updated }));
   };
 
-  const handleRemoveScreenshot = async (tradeId: string) => {
-    await removeTradeScreenshotInDb(tradeId);
-    setScreenshotCache((prev) => {
-      const next = { ...prev };
-      delete next[tradeId];
-      return next;
+  const handleRemoveTradePhoto = async (tradeId: string, photoId: string) => {
+    const legacyThumb =
+      journalState.trades.find((t) => t.id === tradeId)?.screenshotThumb ?? undefined;
+    const remaining = await deleteTradePhotoInDb(tradeId, photoId, legacyThumb);
+    setTradePhotosCache((prev) => ({ ...prev, [tradeId]: remaining }));
+    if (remaining.length === 0 && activeScreenshotTradeId === tradeId) {
+      setActiveScreenshotTradeId(null);
+    }
+  };
+
+  const handleAnalyzeTradeInAi = (trade: ComputedTradeRow, photos: TradePhoto[]) => {
+    const images: AiImageAttachment[] = photos
+      .slice(0, BLUEPRINT_LIMITS.MAX_SCREENSHOTS_PER_TRADE)
+      .map((p, idx) => {
+        const commaIdx = p.imageDataUrl.indexOf(',');
+        const base64 = commaIdx >= 0 ? p.imageDataUrl.slice(commaIdx + 1) : p.imageDataUrl;
+        return {
+          id: `trade-photo-${trade.id}-${p.id}-${idx}`,
+          label: p.label || `Chart ${idx + 1}`,
+          mimeType: p.mimeType,
+          base64,
+          previewUrl: p.thumbDataUrl || p.imageDataUrl,
+        };
+      });
+
+    const suggestedPrompt = `Analisa setup & eksekusi trade #${trade.no} ${trade.pair} (${trade.position}, ${trade.outcome}, metode: ${trade.method}, risiko: ${trade.riskPercent.toFixed(1)}%) dari screenshot chart terlampir.`;
+    setPendingAiAttachments({
+      nonce: Date.now(),
+      images,
+      suggestedPrompt,
     });
+    setActiveScreenshotTradeId(null);
+    setActiveView('ai');
   };
 
   const handleOpenAddTrade = () => {
@@ -601,13 +642,8 @@ export default function App() {
     screenshotAction: TradeScreenshotAction
   ) => {
     await updateTradeInDb(tradeId, tradeData, screenshotAction);
-    if (screenshotAction.mode === 'replace') {
-      setScreenshotCache((prev) => ({
-        ...prev,
-        [tradeId]: screenshotAction.screenshot.fullDataUrl,
-      }));
-    } else if (screenshotAction.mode === 'remove') {
-      setScreenshotCache((prev) => {
+    if (screenshotAction.mode !== 'keep') {
+      setTradePhotosCache((prev) => {
         if (!(tradeId in prev)) return prev;
         const next = { ...prev };
         delete next[tradeId];
@@ -621,7 +657,7 @@ export default function App() {
     setIsDeletingTrade(true);
     try {
       await deleteTradeInDb(trade.id, Boolean(trade.hasScreenshot));
-      setScreenshotCache((prev) => {
+      setTradePhotosCache((prev) => {
         if (!(trade.id in prev)) return prev;
         const next = { ...prev };
         delete next[trade.id];
@@ -1652,7 +1688,7 @@ export default function App() {
                     onRequestDeleteTrade={setDeleteTargetTrade}
                     onOpenAddModal={handleOpenAddTrade}
                     onOpenScreenshot={handleOpenScreenshot}
-                    onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
+                    onQuickAttachScreenshots={handleAddTradePhotos}
                   />
                 </>
               )}
@@ -1679,7 +1715,7 @@ export default function App() {
                     onRequestDeleteTrade={setDeleteTargetTrade}
                     onOpenAddModal={handleOpenAddTrade}
                     onOpenScreenshot={handleOpenScreenshot}
-                    onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
+                    onQuickAttachScreenshots={handleAddTradePhotos}
                   />
                 </>
               )}
@@ -1717,6 +1753,8 @@ export default function App() {
                   notes={notes}
                   displayCurrency={displayCurrency}
                   usdToIdrRate={usdToIdrRate}
+                  pendingAttachments={pendingAiAttachments}
+                  onConsumePendingAttachments={() => setPendingAiAttachments(null)}
                   onSaveMessage={addAiMessageInDb}
                   onClearMessages={clearAiMessagesInDb}
                 />
@@ -1734,7 +1772,7 @@ export default function App() {
                   onRequestDeleteTrade={setDeleteTargetTrade}
                   onOpenAddModal={handleOpenAddTrade}
                   onOpenScreenshot={handleOpenScreenshot}
-                  onQuickAttachScreenshot={handleAttachOrReplaceScreenshot}
+                  onQuickAttachScreenshots={handleAddTradePhotos}
                 />
               )}
             </>
@@ -1748,6 +1786,7 @@ export default function App() {
         displayCurrency={displayCurrency}
         usdToIdrRate={usdToIdrRate}
         editingTrade={editingTrade}
+        onLoadTradePhotos={handleLoadTradePhotos}
         onSubmitManualTrade={handleAddManualTrade}
         onSubmitEditTrade={handleSubmitEditTrade}
         onSubmitAiImport={handleAiImport}
@@ -1787,14 +1826,15 @@ export default function App() {
               null
             : null
         }
-        fullImageUrl={activeScreenshotTradeId ? screenshotCache[activeScreenshotTradeId] ?? null : null}
+        photos={activeScreenshotTradeId ? tradePhotosCache[activeScreenshotTradeId] ?? [] : []}
         isLoading={isLoadingScreenshot}
         loadError={screenshotLoadError}
         displayCurrency={displayCurrency}
         usdToIdrRate={usdToIdrRate}
         onClose={() => setActiveScreenshotTradeId(null)}
-        onReplaceScreenshot={handleAttachOrReplaceScreenshot}
-        onRemoveScreenshot={handleRemoveScreenshot}
+        onAddPhotos={handleAddTradePhotos}
+        onRemovePhoto={handleRemoveTradePhoto}
+        onAnalyzeInAi={handleAnalyzeTradeInAi}
       />
 
       <AddGoalModal

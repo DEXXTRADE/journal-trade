@@ -62,3 +62,11 @@ test('firestore.rules validates hashed access lock settings fields', () => {
   assert.match(rules, /data\.accessLockHash\.size\(\)\s*<=\s*128/);
   assert.match(rules, /affectedKeys\(\)\.hasOnly\(\['accessLockEnabled', 'accessLockSalt', 'accessLockHash', 'updatedAt'\]\)/);
 });
+
+test('firestore.rules secures multi-screenshot tradePhotos subcollection', () => {
+  assert.match(rules, /match \/tradePhotos\/\{photoId\}/);
+  assert.match(rules, /isValidTradePhoto\(incoming\(\), journalId\)/);
+  assert.match(rules, /data\.label\.size\(\)\s*<=\s*24/);
+  assert.match(rules, /data\.screenshotCount\s*<=\s*20/);
+  assert.match(rules, /data\.order\s*<=\s*20/);
+});
