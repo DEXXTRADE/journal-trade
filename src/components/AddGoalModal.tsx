@@ -68,24 +68,36 @@ export function AddGoalModal({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const editingGoalRef = useRef(editingGoal);
+  editingGoalRef.current = editingGoal;
+  const displayCurrencyRef = useRef(displayCurrency);
+  displayCurrencyRef.current = displayCurrency;
+  const usdToIdrRateRef = useRef(usdToIdrRate);
+  usdToIdrRateRef.current = usdToIdrRate;
+  const editingGoalId = editingGoal?.id ?? null;
+
   useEffect(() => {
     if (!isOpen) return;
+    const currentGoal = editingGoalRef.current;
+    const currentCurrency = displayCurrencyRef.current;
+    const currentRate = usdToIdrRateRef.current;
+
     setFormError(null);
     setPendingPhoto(null);
     setRemoveExistingPhoto(false);
     setIsDragging(false);
-    setInputCurrency(displayCurrency);
+    setInputCurrency(currentCurrency);
 
-    if (editingGoal) {
-      setTitle(editingGoal.title);
-      setAmountInput(formatAmountForInput(editingGoal.targetAmountIdr, displayCurrency, usdToIdrRate));
-      setNote(editingGoal.note || '');
+    if (currentGoal) {
+      setTitle(currentGoal.title);
+      setAmountInput(formatAmountForInput(currentGoal.targetAmountIdr, currentCurrency, currentRate));
+      setNote(currentGoal.note || '');
     } else {
       setTitle('');
       setAmountInput('');
       setNote('');
     }
-  }, [isOpen, editingGoal, displayCurrency, usdToIdrRate]);
+  }, [isOpen, editingGoalId]);
 
   useEffect(() => {
     if (!isOpen) return;

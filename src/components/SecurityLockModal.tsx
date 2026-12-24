@@ -53,7 +53,10 @@ export function SecurityLockModal({
     setError(null);
     setSavedSuccess(false);
     setFailedAttempts(0);
+  }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };

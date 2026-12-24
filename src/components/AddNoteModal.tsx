@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Loader2, NotebookPen, X } from 'lucide-react';
 import type { DailyNote, NoteMood } from '../types/journal';
 import {
@@ -40,21 +40,26 @@ export function AddNoteModal({
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const editingNoteRef = useRef(editingNote);
+  editingNoteRef.current = editingNote;
+  const editingNoteId = editingNote?.id ?? null;
+
   useEffect(() => {
     if (!isOpen) return;
+    const currentNote = editingNoteRef.current;
     setFormError(null);
-    if (editingNote) {
-      setDateKey(editingNote.dateKey);
-      setTitle(editingNote.title);
-      setMood(editingNote.mood);
-      setContent(editingNote.content);
+    if (currentNote) {
+      setDateKey(currentNote.dateKey);
+      setTitle(currentNote.title);
+      setMood(currentNote.mood);
+      setContent(currentNote.content);
     } else {
       setDateKey(getLocalDateKey());
       setTitle('');
       setMood('Netral');
       setContent('');
     }
-  }, [isOpen, editingNote]);
+  }, [isOpen, editingNoteId]);
 
   useEffect(() => {
     if (!isOpen) return;

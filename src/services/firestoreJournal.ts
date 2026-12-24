@@ -497,44 +497,72 @@ export async function batchAddTradesInDb(
   sharedScreenshots?: ScreenshotPayload | ScreenshotPayload[]
 ): Promise<void> {
   const path = `journals/${MAIN_JOURNAL_ID}/trades`;
-  const batch = writeBatch(db);
   const nowMs = Date.now();
   const validShots = normalizeScreenshotList(sharedScreenshots);
 
-  trades.forEach((trade, idx) => {
-    const tradeId = `imp-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
-    const clientCreatedAt = new Date(nowMs + idx * 1000).toISOString();
-    const ref = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
-    const tradePayload = buildTradePayload(
-      trade,
-      clientCreatedAt,
-      validShots[0]?.thumbDataUrl
-    );
-    if (validShots.length > 0) {
-      tradePayload.screenshotCount = validShots.length;
-    }
-    batch.set(ref, tradePayload);
+  const MAX_BATCH_BYTES = 4_000_000;
+  const MAX_BATCH_OPS = 200;
 
-    validShots.forEach((shot, sIdx) => {
-      const photoId = `ph-${nowMs}-${idx}-${sIdx}-${Math.random().toString(36).slice(2, 6)}`;
-      const photoRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', photoId);
-      batch.set(photoRef, {
-        journalId: MAIN_JOURNAL_ID,
-        tradeId,
-        label: sanitizeShotLabel(shot.label),
-        mimeType: shot.mimeType,
-        imageDataUrl: shot.fullDataUrl,
-        thumbDataUrl: shot.thumbDataUrl,
-        order: sIdx,
-        clientCreatedAt: new Date(nowMs + idx * 1000 + sIdx).toISOString(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-  });
+  let batch = writeBatch(db);
+  let batchOps = 0;
+  let batchBytes = 0;
+
+  const commitBatch = async () => {
+    if (batchOps === 0) return;
+    await batch.commit();
+    batch = writeBatch(db);
+    batchOps = 0;
+    batchBytes = 0;
+  };
 
   try {
-    await batch.commit();
+    for (let idx = 0; idx < trades.length; idx += 1) {
+      const trade = trades[idx];
+      const shotBytes = validShots.reduce(
+        (sum, s) => sum + s.fullDataUrl.length + s.thumbDataUrl.length + 512,
+        0
+      );
+      const tradeOps = 1 + validShots.length;
+      if (batchOps > 0 && (batchOps + tradeOps > MAX_BATCH_OPS || batchBytes + shotBytes > MAX_BATCH_BYTES)) {
+        await commitBatch();
+      }
+
+      const tradeId = `imp-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+      const clientCreatedAt = new Date(nowMs + idx * 1000).toISOString();
+      const ref = doc(db, 'journals', MAIN_JOURNAL_ID, 'trades', tradeId);
+      const tradePayload = buildTradePayload(
+        trade,
+        clientCreatedAt,
+        validShots[0]?.thumbDataUrl
+      );
+      if (validShots.length > 0) {
+        tradePayload.screenshotCount = validShots.length;
+      }
+      batch.set(ref, tradePayload);
+      batchOps += 1;
+      batchBytes += 1024;
+
+      validShots.forEach((shot, sIdx) => {
+        const photoId = `ph-${nowMs}-${idx}-${sIdx}-${Math.random().toString(36).slice(2, 6)}`;
+        const photoRef = doc(db, 'journals', MAIN_JOURNAL_ID, 'tradePhotos', photoId);
+        batch.set(photoRef, {
+          journalId: MAIN_JOURNAL_ID,
+          tradeId,
+          label: sanitizeShotLabel(shot.label),
+          mimeType: shot.mimeType,
+          imageDataUrl: shot.fullDataUrl,
+          thumbDataUrl: shot.thumbDataUrl,
+          order: sIdx,
+          clientCreatedAt: new Date(nowMs + idx * 1000 + sIdx).toISOString(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batchOps += 1;
+        batchBytes += shot.fullDataUrl.length + shot.thumbDataUrl.length + 512;
+      });
+    }
+
+    await commitBatch();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -591,14 +619,16 @@ export async function getTradePhotosFromDb(
         const thumbDataUrl =
           legacyThumbFallback && isValidImageUrl(legacyThumbFallback)
             ? legacyThumbFallback
-            : data.imageDataUrl.slice(0, BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX);
+            : data.imageDataUrl.length <= BLUEPRINT_LIMITS.SCREENSHOT_THUMB_MAX
+            ? data.imageDataUrl
+            : '';
         photos.unshift({
           id: 'legacy',
           tradeId,
           label: 'Chart',
           mimeType,
           imageDataUrl: data.imageDataUrl,
-          thumbDataUrl: isValidImageUrl(thumbDataUrl) ? thumbDataUrl : data.imageDataUrl,
+          thumbDataUrl: thumbDataUrl && isValidImageUrl(thumbDataUrl) ? thumbDataUrl : '',
           order: -1,
           createdAt: new Date(0).toISOString(),
         });
@@ -801,7 +831,12 @@ export async function updateTradeInDb(
     }
 
     if (screenshotAction.mode === 'sync') {
-      const existing = await getTradePhotosFromDb(tradeId);
+      const tradeSnap = await getDoc(tradeRef);
+      const existingTradeThumb =
+        tradeSnap.exists() && typeof tradeSnap.data().screenshotThumb === 'string'
+          ? (tradeSnap.data().screenshotThumb as string)
+          : undefined;
+      const existing = await getTradePhotosFromDb(tradeId, existingTradeThumb);
       const removeSet = new Set(screenshotAction.removeIds);
       const kept = existing.filter((p) => !removeSet.has(p.id));
       const labelMap = new Map(

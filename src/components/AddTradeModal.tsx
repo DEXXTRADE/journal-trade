@@ -49,6 +49,7 @@ interface DraftScreenshotItem {
 interface ExistingPhotoItem {
   id: string;
   label: string;
+  originalLabel: string;
   thumbDataUrl: string;
   imageDataUrl: string;
   isRemoved: boolean;
@@ -156,56 +157,83 @@ export function AddTradeModal({
   const [importValidationError, setImportValidationError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const editingTradeRef = useRef(editingTrade);
+  editingTradeRef.current = editingTrade;
+  const onLoadTradePhotosRef = useRef(onLoadTradePhotos);
+  onLoadTradePhotosRef.current = onLoadTradePhotos;
+  const displayCurrencyRef = useRef(displayCurrency);
+  displayCurrencyRef.current = displayCurrency;
+  const usdToIdrRateRef = useRef(usdToIdrRate);
+  usdToIdrRateRef.current = usdToIdrRate;
+
+  const editingTradeId = editingTrade?.id ?? null;
+
   useEffect(() => {
     if (!isOpen) return;
 
     let cancelled = false;
+    const currentTrade = editingTradeRef.current;
+    const currentCurrency = displayCurrencyRef.current;
+    const currentRate = usdToIdrRateRef.current;
+    const loadPhotos = onLoadTradePhotosRef.current;
+
     setManualError(null);
     setActiveTab('manual');
-    setInputCurrency(displayCurrency);
+    setInputCurrency(currentCurrency);
     setManualShots([]);
     setExistingPhotos([]);
     setIsSavingEdit(false);
     if (manualFileInputRef.current) manualFileInputRef.current.value = '';
 
-    if (editingTrade) {
-      setDateKey(editingTrade.dateKey);
-      setSession(editingTrade.session);
-      setPair(editingTrade.pair);
-      setPosition(editingTrade.position);
-      setMethod(editingTrade.method);
-      setRiskPercent(String(editingTrade.riskPercent));
-      setOutcome(editingTrade.outcome);
-      setPnlAmount(formatPnlForInput(editingTrade.pnlIdr, displayCurrency, usdToIdrRate));
-      setNote(editingTrade.note || '');
+    if (currentTrade) {
+      setDateKey(currentTrade.dateKey);
+      setSession(currentTrade.session);
+      setPair(currentTrade.pair);
+      setPosition(currentTrade.position);
+      setMethod(currentTrade.method);
+      setRiskPercent(String(currentTrade.riskPercent));
+      setOutcome(currentTrade.outcome);
+      setPnlAmount(formatPnlForInput(currentTrade.pnlIdr, currentCurrency, currentRate));
+      setNote(currentTrade.note || '');
 
-      if (editingTrade.hasScreenshot && onLoadTradePhotos) {
+      const shouldLoadPhotos =
+        Boolean(currentTrade.hasScreenshot) || (currentTrade.screenshotCount ?? 0) > 0;
+
+      if (shouldLoadPhotos && loadPhotos) {
         setIsLoadingExistingPhotos(true);
-        void onLoadTradePhotos(editingTrade.id, editingTrade.screenshotThumb)
+        void loadPhotos(currentTrade.id, currentTrade.screenshotThumb)
           .then((loaded) => {
             if (cancelled) return;
             setExistingPhotos(
               loaded.map((p) => ({
                 id: p.id,
                 label: p.label,
+                originalLabel: p.label,
                 thumbDataUrl: p.thumbDataUrl || p.imageDataUrl,
                 imageDataUrl: p.imageDataUrl,
                 isRemoved: false,
               }))
             );
           })
-          .catch(() => {
-            if (!cancelled && editingTrade.screenshotThumb) {
+          .catch((err) => {
+            if (cancelled) return;
+            if (currentTrade.screenshotThumb) {
               setExistingPhotos([
                 {
                   id: 'legacy',
                   label: 'Chart',
-                  thumbDataUrl: editingTrade.screenshotThumb,
-                  imageDataUrl: editingTrade.screenshotThumb,
+                  originalLabel: 'Chart',
+                  thumbDataUrl: currentTrade.screenshotThumb,
+                  imageDataUrl: currentTrade.screenshotThumb,
                   isRemoved: false,
                 },
               ]);
             }
+            setManualError(
+              err instanceof Error
+                ? `Gagal memuat screenshot tersimpan: ${err.message}`
+                : 'Gagal memuat screenshot tersimpan.'
+            );
           })
           .finally(() => {
             if (!cancelled) setIsLoadingExistingPhotos(false);
@@ -229,7 +257,7 @@ export function AddTradeModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, editingTrade, displayCurrency, usdToIdrRate, onLoadTradePhotos]);
+  }, [isOpen, editingTradeId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -521,7 +549,9 @@ export function AddTradeModal({
     if (editingTrade && onSubmitEditTrade) {
       const removeIds = existingPhotos.filter((p) => p.isRemoved).map((p) => p.id);
       const labelUpdates = existingPhotos
-        .filter((p) => !p.isRemoved && p.id !== 'legacy')
+        .filter(
+          (p) => !p.isRemoved && p.id !== 'legacy' && p.label.trim() !== p.originalLabel.trim()
+        )
         .map((p) => ({ id: p.id, label: p.label.trim() }));
 
       const screenshotAction: TradeScreenshotAction =
@@ -906,7 +936,7 @@ export function AddTradeModal({
                         }`}
                       >
                         <img
-                          src={p.thumbDataUrl}
+                          src={p.thumbDataUrl || p.imageDataUrl}
                           alt={p.label || 'Screenshot tersimpan'}
                           className="w-16 h-12 rounded object-cover bg-slate-900 shrink-0"
                         />

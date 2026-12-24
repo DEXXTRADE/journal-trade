@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   BarChart3,
   Check,
@@ -549,14 +549,22 @@ export default function App() {
     }
   };
 
-  const handleLoadTradePhotos = async (
-    tradeId: string,
-    legacyThumb?: string
-  ): Promise<TradePhoto[]> => {
-    const photos = await getTradePhotosFromDb(tradeId, legacyThumb);
-    setTradePhotosCache((prev) => ({ ...prev, [tradeId]: photos }));
-    return photos;
-  };
+  const handleLoadTradePhotos = useCallback(
+    async (tradeId: string, legacyThumb?: string): Promise<TradePhoto[]> => {
+      const photos = await getTradePhotosFromDb(tradeId, legacyThumb);
+      setTradePhotosCache((prev) => ({ ...prev, [tradeId]: photos }));
+      return photos;
+    },
+    []
+  );
+
+  const handleConsumePendingAttachments = useCallback(() => {
+    setPendingAiAttachments(null);
+  }, []);
+
+  const handleCloseSecurityModal = useCallback(() => {
+    setIsSecurityModalOpen(false);
+  }, []);
 
   const handleOpenScreenshot = async (row: ComputedTradeRow) => {
     setActiveScreenshotTradeId(row.id);
@@ -631,10 +639,10 @@ export default function App() {
     setIsAddTradeOpen(true);
   };
 
-  const handleCloseTradeModal = () => {
+  const handleCloseTradeModal = useCallback(() => {
     setIsAddTradeOpen(false);
     setEditingTrade(null);
-  };
+  }, []);
 
   const handleSubmitEditTrade = async (
     tradeId: string,
@@ -1754,7 +1762,7 @@ export default function App() {
                   displayCurrency={displayCurrency}
                   usdToIdrRate={usdToIdrRate}
                   pendingAttachments={pendingAiAttachments}
-                  onConsumePendingAttachments={() => setPendingAiAttachments(null)}
+                  onConsumePendingAttachments={handleConsumePendingAttachments}
                   onSaveMessage={addAiMessageInDb}
                   onClearMessages={clearAiMessagesInDb}
                 />
@@ -1887,7 +1895,7 @@ export default function App() {
 
       <SecurityLockModal
         isOpen={isSecurityModalOpen}
-        onClose={() => setIsSecurityModalOpen(false)}
+        onClose={handleCloseSecurityModal}
         lockConfig={accessLockConfig}
         onSaveNewPin={handleSaveAccessLock}
       />
